@@ -490,7 +490,11 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		return biomeCache.computeIfAbsent(biome, b ->
 		{
 			try { return DhApi.Delayed.wrapperFactory.getBiomeWrapper(new Object[]{b}, levelWrapper); }
-			catch (Exception e) { return DhApi.Delayed.wrapperFactory.getBiomeWrapper("minecraft:plains", levelWrapper); }
+			catch (Exception e)
+			{
+				try { return DhApi.Delayed.wrapperFactory.getBiomeWrapper("minecraft:plains", levelWrapper); }
+				catch (Exception ignored) { return null; }
+			}
 		});
 	}
 
