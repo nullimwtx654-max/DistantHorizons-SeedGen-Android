@@ -1,0 +1,506 @@
+package com.seibel.distanthorizons.neoforge.seedgen;
+
+import com.seibel.distanthorizons.api.DhApi;
+import com.seibel.distanthorizons.api.enums.EDhApiDetailLevel;
+import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiDistantGeneratorMode;
+import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGenerationStep;
+import com.seibel.distanthorizons.api.enums.worldGeneration.EDhApiWorldGeneratorReturnType;
+import com.seibel.distanthorizons.api.interfaces.block.IDhApiBiomeWrapper;
+import com.seibel.distanthorizons.api.interfaces.block.IDhApiBlockStateWrapper;
+import com.seibel.distanthorizons.api.interfaces.factories.IDhApiWrapperFactory;
+import com.seibel.distanthorizons.api.interfaces.override.worldGenerator.IDhApiWorldGenerator;
+import com.seibel.distanthorizons.api.interfaces.world.IDhApiLevelWrapper;
+import com.seibel.distanthorizons.api.objects.data.DhApiTerrainDataPoint;
+import com.seibel.distanthorizons.api.objects.data.IDhApiFullDataSource;
+import com.seibel.distanthorizons.core.logging.DhLogger;
+import com.seibel.distanthorizons.core.logging.DhLoggerBuilder;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.tags.BiomeTags;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeSource;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.DensityFunction;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.NoiseSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.function.Consumer;
+
+/**
+ * Native SeedGen world generator built directly into Distant Horizons (NeoForge 1.21.1).
+ * Uses Minecraft's exact {@link NoiseBasedChunkGenerator#getBaseHeight} + {@link BiomeSource}
+ * to populate DH's {@link IDhApiFullDataSource} directly from the world seed without running
+ * full chunk generation.
+ */
+public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
+{
+	private static final DhLogger LOGGER = new DhLoggerBuilder().build();
+
+	private final IDhApiLevelWrapper levelWrapper;
+	private final ServerLevel serverLevel;
+	private final NoiseBasedChunkGenerator generator;
+	private final RandomState randomState;
+	private final NoiseGeneratorSettings settings;
+	private final BiomeSource biomeSource;
+	private final boolean isNether;
+	private final boolean isEnd;
+	private final int minY;
+	private final int maxY;
+	private final int seaLevel;
+
+	private final Map<BlockState, IDhApiBlockStateWrapper> blockCache = new ConcurrentHashMap<>();
+	private final Map<Holder<Biome>, IDhApiBiomeWrapper> biomeCache = new ConcurrentHashMap<>();
+
+	public NativeSeedGenWorldGenerator(IDhApiLevelWrapper levelWrapper, ServerLevel serverLevel, NoiseBasedChunkGenerator generator)
+	{
+		this.levelWrapper = levelWrapper;
+		this.serverLevel = serverLevel;
+		this.generator = generator;
+		ServerChunkCache chunkSource = serverLevel.getChunkSource();
+		this.randomState = chunkSource.randomState();
+		this.settings = generator.generatorSettings().value();
+		this.biomeSource = generator.getBiomeSource();
+		this.isNether = serverLevel.dimension().equals(Level.NETHER);
+		this.isEnd = serverLevel.dimension().equals(Level.END);
+
+		NoiseSettings ns = this.settings.noiseSettings();
+		this.minY = ns.minY();
+		this.maxY = this.minY + ns.height();
+		this.seaLevel = this.settings.seaLevel();
+	}
+
+	@Override
+	public byte getSmallestDataDetailLevel() { return EDhApiDetailLevel.BLOCK.detailLevel; }
+
+	@Override
+	public byte getLargestDataDetailLevel() { return EDhApiDetailLevel.CHUNK.detailLevel; }
+
+	@Override
+	public EDhApiWorldGeneratorReturnType getReturnType() { return EDhApiWorldGeneratorReturnType.API_DATA_SOURCES; }
+
+	@Override
+	public boolean runApiValidation() { return false; }
+
+	@Override
+	public CompletableFuture<Void> generateLod(
+		int chunkPosMinX, int chunkPosMinZ, int posX, int posZ, byte detailLevel,
+		IDhApiFullDataSource pooledFullDataSource, EDhApiDistantGeneratorMode generatorMode,
+		ExecutorService worldGeneratorThreadPool, Consumer<IDhApiFullDataSource> resultConsumer)
+	{
+		return CompletableFuture.runAsync(() ->
+		{
+			try
+			{
+				fillDataSource(chunkPosMinX, chunkPosMinZ, detailLevel, pooledFullDataSource);
+				resultConsumer.accept(pooledFullDataSource);
+			}
+			catch (Exception e)
+			{
+				LOGGER.error("NativeSeedGen failed at chunk (" + chunkPosMinX + ", " + chunkPosMinZ + ")", e);
+			}
+		}, worldGeneratorThreadPool);
+	}
+
+	private void fillDataSource(int chunkPosMinX, int chunkPosMinZ, byte detailLevel, IDhApiFullDataSource dataSource)
+	{
+		int width = dataSource.getWidthInDataColumns();
+		int stride = 1 << detailLevel;
+		int baseBlockX = chunkPosMinX << 4;
+		int baseBlockZ = chunkPosMinZ << 4;
+
+		IDhApiWrapperFactory factory = DhApi.Delayed.wrapperFactory;
+		IDhApiBlockStateWrapper airWrap = factory.getAirBlockStateWrapper();
+		IDhApiBlockStateWrapper waterWrap = wrapBlock(Blocks.WATER.defaultBlockState());
+		IDhApiBlockStateWrapper stoneWrap = wrapBlock(Blocks.STONE.defaultBlockState());
+		IDhApiBlockStateWrapper netherrackWrap = wrapBlock(Blocks.NETHERRACK.defaultBlockState());
+		IDhApiBlockStateWrapper endStoneWrap = wrapBlock(Blocks.END_STONE.defaultBlockState());
+
+		DensityFunction finalDensity = randomState.router().finalDensity();
+		boolean treesEnabled = detailLevel <= 2;
+
+		List<DhApiTerrainDataPoint> col = new ArrayList<>(8);
+		BlockPos.MutableBlockPos mutablePos = new BlockPos.MutableBlockPos();
+
+		for (int relZ = 0; relZ < width; relZ++)
+		{
+			int wz = baseBlockZ + relZ * stride + (stride >> 1);
+			for (int relX = 0; relX < width; relX++)
+			{
+				int wx = baseBlockX + relX * stride + (stride >> 1);
+				col.clear();
+
+				int surfaceY = sampleSurfaceY(finalDensity, wx, wz);
+				if (surfaceY == Integer.MIN_VALUE)
+				{
+					Holder<Biome> voidBiome = biomeSource.getNoiseBiome(
+						QuartPos.fromBlock(wx), QuartPos.fromBlock(64), QuartPos.fromBlock(wz), randomState.sampler());
+					col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, minY, maxY, airWrap, wrapBiome(voidBiome)));
+					dataSource.setApiDataPointColumn(relX, relZ, EDhApiWorldGenerationStep.LIGHT, col);
+					continue;
+				}
+
+				boolean isWater = !isNether && !isEnd && surfaceY < seaLevel;
+				int topSolidY = Math.min(surfaceY + 1, maxY - 1);
+				int biomeY = isWater ? seaLevel : surfaceY;
+
+				Holder<Biome> biomeHolder = biomeSource.getNoiseBiome(
+					QuartPos.fromBlock(wx), QuartPos.fromBlock(biomeY), QuartPos.fromBlock(wz), randomState.sampler());
+				IDhApiBiomeWrapper biomeWrap = wrapBiome(biomeHolder);
+
+				int cursorTop = maxY;
+
+				if (isEnd)
+				{
+					if (cursorTop > topSolidY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, topSolidY, cursorTop, airWrap, biomeWrap));
+					}
+					int bottomEnd = Math.max(minY, topSolidY - 24);
+					col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, bottomEnd, topSolidY, endStoneWrap, biomeWrap));
+					if (bottomEnd > minY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, minY, bottomEnd, airWrap, biomeWrap));
+					}
+					dataSource.setApiDataPointColumn(relX, relZ, EDhApiWorldGenerationStep.LIGHT, col);
+					continue;
+				}
+
+				if (isNether)
+				{
+					BlockState topState = resolveNetherSurface(biomeHolder);
+					if (cursorTop > topSolidY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, topSolidY, cursorTop, airWrap, biomeWrap));
+					}
+					int fillerBot = Math.max(minY, topSolidY - 3);
+					col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, fillerBot, topSolidY, wrapBlock(topState), biomeWrap));
+					if (fillerBot > minY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, minY, fillerBot, netherrackWrap, biomeWrap));
+					}
+					dataSource.setApiDataPointColumn(relX, relZ, EDhApiWorldGenerationStep.LIGHT, col);
+					continue;
+				}
+
+				if (treesEnabled && !isWater && topSolidY < maxY - 14)
+				{
+					SeedTreeTemplates.Span[] spans = sampleFeatureSpans(biomeHolder, wx, wz);
+					if (spans != null && spans.length > 0)
+					{
+						for (SeedTreeTemplates.Span sp : spans)
+						{
+							int sTop = Math.min(maxY, topSolidY + sp.topY());
+							int sBot = Math.max(topSolidY, Math.min(sTop, topSolidY + sp.bottomY()));
+							if (sTop <= sBot) continue;
+							if (cursorTop > sTop)
+							{
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, sTop, cursorTop, airWrap, biomeWrap));
+							}
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 13, sBot, sTop, wrapBlock(sp.state()), biomeWrap));
+							cursorTop = sBot;
+						}
+						if (cursorTop > topSolidY)
+						{
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 12, topSolidY, cursorTop, airWrap, biomeWrap));
+							cursorTop = topSolidY;
+						}
+					}
+				}
+
+				if (isWater)
+				{
+					int waterTop = seaLevel + 1;
+					if (cursorTop > waterTop)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop, cursorTop, airWrap, biomeWrap));
+					}
+					if (waterTop > topSolidY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 13, topSolidY, waterTop, waterWrap, biomeWrap));
+					}
+					BlockState seabed = (biomeHolder.is(BiomeTags.IS_OCEAN) && surfaceY < seaLevel - 10)
+						? Blocks.GRAVEL.defaultBlockState() : Blocks.SAND.defaultBlockState();
+					int seabedBot = Math.max(minY, topSolidY - 3);
+					col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 6, seabedBot, topSolidY, wrapBlock(seabed), biomeWrap));
+					if (seabedBot > minY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, minY, seabedBot, stoneWrap, biomeWrap));
+					}
+				}
+				else
+				{
+					if (cursorTop > topSolidY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, topSolidY, cursorTop, airWrap, biomeWrap));
+					}
+					mutablePos.set(wx, surfaceY, wz);
+					SurfacePair sp = resolveOverworldSurface(biomeHolder, mutablePos, surfaceY);
+					int topBlockBot = Math.max(minY, topSolidY - 1);
+					int fillerBot = Math.max(minY, topSolidY - 4);
+
+					col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, topBlockBot, topSolidY, wrapBlock(sp.top), biomeWrap));
+					if (topBlockBot > fillerBot)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, fillerBot, topBlockBot, wrapBlock(sp.filler), biomeWrap));
+					}
+					if (fillerBot > minY)
+					{
+						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 0, minY, fillerBot, stoneWrap, biomeWrap));
+					}
+				}
+
+				dataSource.setApiDataPointColumn(relX, relZ, EDhApiWorldGenerationStep.LIGHT, col);
+			}
+		}
+	}
+
+	private int sampleSurfaceY(DensityFunction finalDensity, int x, int z)
+	{
+		if (!isNether)
+		{
+			int topExcl = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, serverLevel, randomState);
+			if (isEnd && topExcl <= minY + 1)
+			{
+				return Integer.MIN_VALUE;
+			}
+			return Math.max(minY, topExcl - 1);
+		}
+
+		int scanTop = Math.min(116, maxY - 4);
+		int scanBot = Math.max(minY + 4, 24);
+		int prevY = scanTop;
+		double prevD = finalDensity.compute(new DensityFunction.SinglePointContext(x, prevY, z));
+		if (prevD > 0.0)
+		{
+			for (int y = scanTop - 8; y >= scanBot; y -= 8)
+			{
+				double d = finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
+				if (d <= 0.0)
+				{
+					prevY = y;
+					prevD = d;
+					break;
+				}
+			}
+		}
+		for (int y = prevY - 8; y >= scanBot; y -= 8)
+		{
+			double d = finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
+			if (prevD <= 0.0 && d > 0.0)
+			{
+				int lo = y, hi = prevY;
+				for (int i = 0; i < 3; i++)
+				{
+					int mid = (lo + hi) >> 1;
+					if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
+					else hi = mid;
+				}
+				return lo;
+			}
+			prevY = y;
+			prevD = d;
+		}
+		return scanBot;
+	}
+
+	private record SurfacePair(BlockState top, BlockState filler) { }
+
+	private SurfacePair resolveOverworldSurface(Holder<Biome> biomeHolder, BlockPos pos, int y)
+	{
+		Biome biome = biomeHolder.value();
+		ResourceKey<Biome> key = biomeHolder.unwrapKey().orElse(null);
+
+		if (biome.coldEnoughToSnow(pos) || (key != null && (
+			key.equals(Biomes.SNOWY_PLAINS) || key.equals(Biomes.SNOWY_TAIGA)
+			|| key.equals(Biomes.FROZEN_PEAKS) || key.equals(Biomes.JAGGED_PEAKS)
+			|| key.equals(Biomes.SNOWY_SLOPES) || key.equals(Biomes.GROVE))))
+		{
+			return new SurfacePair(Blocks.SNOW_BLOCK.defaultBlockState(),
+				(y > 110) ? Blocks.STONE.defaultBlockState() : Blocks.DIRT.defaultBlockState());
+		}
+		if (key != null && key.equals(Biomes.ICE_SPIKES))
+		{
+			return new SurfacePair(Blocks.PACKED_ICE.defaultBlockState(), Blocks.SNOW_BLOCK.defaultBlockState());
+		}
+		if (biomeHolder.is(BiomeTags.IS_BADLANDS) || (key != null && (
+			key.equals(Biomes.BADLANDS) || key.equals(Biomes.ERODED_BADLANDS) || key.equals(Biomes.WOODED_BADLANDS))))
+		{
+			if (key != null && key.equals(Biomes.WOODED_BADLANDS) && y > 96)
+			{
+				return new SurfacePair(Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.COARSE_DIRT.defaultBlockState());
+			}
+			if (y < seaLevel + 10)
+			{
+				return new SurfacePair(Blocks.RED_SAND.defaultBlockState(), Blocks.RED_SANDSTONE.defaultBlockState());
+			}
+			BlockState band = switch (Math.floorMod(y, 6))
+			{
+				case 0, 1 -> Blocks.ORANGE_TERRACOTTA.defaultBlockState();
+				case 2 -> Blocks.YELLOW_TERRACOTTA.defaultBlockState();
+				case 3 -> Blocks.BROWN_TERRACOTTA.defaultBlockState();
+				default -> Blocks.TERRACOTTA.defaultBlockState();
+			};
+			return new SurfacePair(band, Blocks.TERRACOTTA.defaultBlockState());
+		}
+		if (key != null && (key.equals(Biomes.DESERT) || key.equals(Biomes.BEACH))
+			|| (y <= seaLevel + 2 && biome.getBaseTemperature() >= 0.25f))
+		{
+			return new SurfacePair(Blocks.SAND.defaultBlockState(), Blocks.SANDSTONE.defaultBlockState());
+		}
+		if (key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
+		{
+			return new SurfacePair(Blocks.PODZOL.defaultBlockState(), Blocks.DIRT.defaultBlockState());
+		}
+		if (key != null && key.equals(Biomes.MANGROVE_SWAMP))
+		{
+			return new SurfacePair(Blocks.MUD.defaultBlockState(), Blocks.MUD.defaultBlockState());
+		}
+		if (key != null && key.equals(Biomes.MUSHROOM_FIELDS))
+		{
+			return new SurfacePair(Blocks.MYCELIUM.defaultBlockState(), Blocks.DIRT.defaultBlockState());
+		}
+		if (key != null && (key.equals(Biomes.STONY_SHORE) || key.equals(Biomes.STONY_PEAKS)
+			|| key.equals(Biomes.WINDSWEPT_GRAVELLY_HILLS)))
+		{
+			return new SurfacePair(Blocks.STONE.defaultBlockState(), Blocks.STONE.defaultBlockState());
+		}
+		return new SurfacePair(Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState());
+	}
+
+	private BlockState resolveNetherSurface(Holder<Biome> biomeHolder)
+	{
+		if (biomeHolder.is(Biomes.CRIMSON_FOREST)) return Blocks.CRIMSON_NYLIUM.defaultBlockState();
+		if (biomeHolder.is(Biomes.WARPED_FOREST)) return Blocks.WARPED_NYLIUM.defaultBlockState();
+		if (biomeHolder.is(Biomes.SOUL_SAND_VALLEY)) return Blocks.SOUL_SOIL.defaultBlockState();
+		if (biomeHolder.is(Biomes.BASALT_DELTAS)) return Blocks.BASALT.defaultBlockState();
+		return Blocks.NETHERRACK.defaultBlockState();
+	}
+
+	private SeedTreeTemplates.Span[] sampleFeatureSpans(Holder<Biome> biomeHolder, int wx, int wz)
+	{
+		ResourceKey<Biome> key = biomeHolder.unwrapKey().orElse(null);
+
+		// 1. Occasional landmark structures (desert pyramids, igloos, village houses) on a 128x128 region grid
+		int regX = Math.floorDiv(wx, 128);
+		int regZ = Math.floorDiv(wz, 128);
+		int sh = mixHash(regX ^ 0x517CC1B7, regZ ^ 0x2F6E2B1);
+		if ((sh & 7) == 0)
+		{
+			int sx = regX * 128 + 32 + ((sh >> 4) & 63);
+			int sz = regZ * 128 + 32 + ((sh >> 10) & 63);
+			SeedTreeTemplates.Template struct = null;
+			if (key != null && key.equals(Biomes.DESERT)) struct = SeedTreeTemplates.DESERT_PYRAMID;
+			else if (key != null && (key.equals(Biomes.SNOWY_PLAINS) || key.equals(Biomes.SNOWY_TAIGA))) struct = SeedTreeTemplates.IGLOO;
+			else if (key != null && (key.equals(Biomes.PLAINS) || key.equals(Biomes.MEADOW) || key.equals(Biomes.SAVANNA))) struct = SeedTreeTemplates.VILLAGE_HOUSE;
+
+			if (struct != null)
+			{
+				SeedTreeTemplates.Span[] s = struct.columnAt(wx - sx, wz - sz);
+				if (s != null) return s;
+			}
+		}
+
+		// 2. Multi-variant 3D tree templates on a 7x7 cell lattice
+		SeedTreeTemplates.Template[] pool = null;
+		int densityMask = 7;
+
+		if (biomeHolder.is(BiomeTags.IS_TAIGA) || (key != null && key.equals(Biomes.GROVE)))
+		{
+			pool = SeedTreeTemplates.SPRUCE;
+			densityMask = 1;
+		}
+		else if (key != null && (key.equals(Biomes.BIRCH_FOREST) || key.equals(Biomes.OLD_GROWTH_BIRCH_FOREST)))
+		{
+			pool = SeedTreeTemplates.BIRCH;
+			densityMask = 1;
+		}
+		else if (key != null && key.equals(Biomes.DARK_FOREST))
+		{
+			pool = SeedTreeTemplates.DARK_OAK;
+			densityMask = 1;
+		}
+		else if (key != null && key.equals(Biomes.CHERRY_GROVE))
+		{
+			pool = SeedTreeTemplates.CHERRY;
+			densityMask = 3;
+		}
+		else if (biomeHolder.is(BiomeTags.IS_JUNGLE))
+		{
+			pool = SeedTreeTemplates.JUNGLE;
+			densityMask = 1;
+		}
+		else if (biomeHolder.is(BiomeTags.IS_FOREST))
+		{
+			pool = ((mixHash(wx >> 4, wz >> 4) & 3) == 0) ? SeedTreeTemplates.BIRCH : SeedTreeTemplates.OAK;
+			densityMask = 1;
+		}
+		else if (biomeHolder.is(BiomeTags.IS_SAVANNA))
+		{
+			pool = SeedTreeTemplates.ACACIA;
+			densityMask = 3;
+		}
+
+		if (pool == null) return null;
+
+		int cellX = Math.floorDiv(wx, 7);
+		int cellZ = Math.floorDiv(wz, 7);
+		int h = mixHash(cellX, cellZ);
+		if ((h & densityMask) != 0) return null;
+
+		int cx = cellX * 7 + 3 + (((h >> 4) & 3) - 1);
+		int cz = cellZ * 7 + 3 + (((h >> 6) & 3) - 1);
+		SeedTreeTemplates.Template tmpl = pool[Math.floorMod(h >> 8, pool.length)];
+		return tmpl.columnAt(wx - cx, wz - cz);
+	}
+
+	private static int mixHash(int x, int z)
+	{
+		int h = x * 374761393 + z * 668265263;
+		h = (h ^ (h >> 13)) * 1274126177;
+		return h ^ (h >> 16);
+	}
+
+	private IDhApiBlockStateWrapper wrapBlock(BlockState state)
+	{
+		return blockCache.computeIfAbsent(state, s ->
+		{
+			try { return DhApi.Delayed.wrapperFactory.getBlockStateWrapper(new Object[]{s}, levelWrapper); }
+			catch (Exception e) { return DhApi.Delayed.wrapperFactory.getAirBlockStateWrapper(); }
+		});
+	}
+
+	private IDhApiBiomeWrapper wrapBiome(Holder<Biome> biome)
+	{
+		return biomeCache.computeIfAbsent(biome, b ->
+		{
+			try { return DhApi.Delayed.wrapperFactory.getBiomeWrapper(new Object[]{b}, levelWrapper); }
+			catch (Exception e) { return DhApi.Delayed.wrapperFactory.getBiomeWrapper("minecraft:plains", levelWrapper); }
+		});
+	}
+
+	@Override
+	public void preGeneratorTaskStart() { }
+
+	@Override
+	public void close()
+	{
+		blockCache.clear();
+		biomeCache.clear();
+	}
+}
