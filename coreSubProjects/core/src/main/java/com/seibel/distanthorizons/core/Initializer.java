@@ -220,6 +220,19 @@ public class Initializer
 				LOGGER.warn("Android/OpenLTW detected: setting vanillaFadeMode to NONE to prevent fog-plane artifacts over real water.");
 				Config.Client.Advanced.Graphics.Quality.vanillaFadeMode.set(EDhApiMcRenderingFadeMode.NONE);
 			}
+			if (Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() > 48)
+			{
+				LOGGER.warn("Android detected: clamping lodChunkRenderDistanceRadius from [" + Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get() + "] to [32] so DH doesn't queue 13,000+ chunks.");
+				Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.set(32);
+			}
+			if (Config.Client.Advanced.Graphics.Quality.ditherDhFade.get())
+			{
+				Config.Client.Advanced.Graphics.Quality.ditherDhFade.set(false);
+			}
+			if (Config.Client.Advanced.Graphics.Culling.overdrawPrevention.get() < 0.0f)
+			{
+				Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.2f);
+			}
 		}
 		
 		

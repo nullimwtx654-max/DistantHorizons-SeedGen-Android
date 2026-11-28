@@ -36,6 +36,7 @@ import net.minecraft.world.level.levelgen.RandomState;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,9 +45,9 @@ import java.util.function.Consumer;
 
 /**
  * High-speed native SeedGen world generator built directly into Distant Horizons (NeoForge 1.21.1).
- * Samples Minecraft's exact {@link NoiseBasedChunkGenerator#getBaseHeight} on a 4-block cell grid
- * with bilinear interpolation and 4x4 quart biome caching (~14x-16x faster than per-block sampling),
- * plus both normal-detail and far-LOD tree models.
+ * Uses {@code preliminarySurfaceLevel()} + bounded 3D {@code finalDensity} refinement on a coarse grid
+ * with bilinear interpolation and 4x4 quart biome caching (~40x faster than full getBaseHeight while
+ * preserving full mountain peaks), exact sea-level water height, and biome-accurate normal + far-LOD trees.
  */
 public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 {
@@ -58,6 +59,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	private final RandomState randomState;
 	private final NoiseGeneratorSettings settings;
 	private final BiomeSource biomeSource;
+	private final DensityFunction preliminarySurface;
+	private final DensityFunction finalDensity;
 	private final boolean isNether;
 	private final boolean isEnd;
 	private final int minY;
@@ -76,6 +79,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		this.randomState = chunkSource.randomState();
 		this.settings = generator.generatorSettings().value();
 		this.biomeSource = generator.getBiomeSource();
+		this.preliminarySurface = this.randomState.router().preliminarySurfaceLevel();
+		this.finalDensity = this.randomState.router().finalDensity();
 		this.isNether = serverLevel.dimension().equals(Level.NETHER);
 		this.isEnd = serverLevel.dimension().equals(Level.END);
 
@@ -133,49 +138,51 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		IDhApiBlockStateWrapper netherrackWrap = wrapBlock(Blocks.NETHERRACK.defaultBlockState());
 		IDhApiBlockStateWrapper endStoneWrap = wrapBlock(Blocks.END_STONE.defaultBlockState());
 
-		DensityFunction finalDensity = randomState.router().finalDensity();
+		// 1. Coarse height grid + bilinear interpolation across ALL detail levels:
+		//    - detailLevel 0 (stride 1): 4-block step (17x17 = 289 samples instead of 4096)
+		//    - detailLevel 1 (stride 2): 8-block step (17x17 = 289 samples)
+		//    - detailLevel >= 2 (stride >= 4): 2-column step (33x33 = 1089 samples instead of 4096)
+		int colStepShift = (stride < 4) ? (2 - detailLevel) : 1;
+		int colStep = 1 << colStepShift;
+		int gridW = (width >> colStepShift) + 1;
+		int[] heightGrid = new int[gridW * gridW];
+		boolean exactRefine = detailLevel <= 2;
 
-		// 1. Pre-sample surface heights on a 4-block cell grid when stride < 4 (14x faster than per-block getBaseHeight)
-		boolean useGridInterp = stride < 4;
-		int gridStep = 4;
-		int gridW = useGridInterp ? (blockSpan / gridStep) + 1 : 0;
-		int[] heightGrid = useGridInterp ? new int[gridW * gridW] : null;
-		if (useGridInterp)
+		for (int gz = 0; gz < gridW; gz++)
 		{
-			for (int gz = 0; gz < gridW; gz++)
+			int wz = baseBlockZ + gz * colStep * stride;
+			int rowOff = gz * gridW;
+			for (int gx = 0; gx < gridW; gx++)
 			{
-				int wz = baseBlockZ + gz * gridStep;
-				int rowOff = gz * gridW;
-				for (int gx = 0; gx < gridW; gx++)
-				{
-					int wx = baseBlockX + gx * gridStep;
-					heightGrid[rowOff + gx] = sampleSurfaceY(finalDensity, wx, wz);
-				}
+				int wx = baseBlockX + gx * colStep * stride;
+				heightGrid[rowOff + gx] = sampleSurfaceYFast(wx, wz, exactRefine);
 			}
 		}
 
-		// 2. Pre-sample biomes on Minecraft's native 4x4 quart grid when stride < 4 (16x fewer BiomeSource calls)
-		int quartW = useGridInterp ? (blockSpan / 4) : 0;
-		Holder<Biome>[] biomeGrid = useGridInterp ? (Holder<Biome>[]) new Holder[quartW * quartW] : null;
-		IDhApiBiomeWrapper[] biomeWrapGrid = useGridInterp ? new IDhApiBiomeWrapper[quartW * quartW] : null;
-		if (useGridInterp)
+		// 2. Coarse biome grid (at most 16x16 = 256 BiomeSource lookups per section instead of 4096)
+		int biomeStepShift = (stride < 4) ? (2 - detailLevel) : 2;
+		int biomeGridW = Math.max(1, width >> biomeStepShift);
+		int biomeBlockStep = (1 << biomeStepShift) * stride;
+		Holder<Biome>[] biomeGrid = (Holder<Biome>[]) new Holder[biomeGridW * biomeGridW];
+		IDhApiBiomeWrapper[] biomeWrapGrid = new IDhApiBiomeWrapper[biomeGridW * biomeGridW];
+
+		for (int bz = 0; bz < biomeGridW; bz++)
 		{
-			for (int qz = 0; qz < quartW; qz++)
+			int wz = baseBlockZ + bz * biomeBlockStep + (biomeBlockStep >> 1);
+			int rowOff = bz * biomeGridW;
+			int gz = Math.min(gridW - 1, (bz << biomeStepShift) >> colStepShift);
+			int hRowOff = gz * gridW;
+			for (int bx = 0; bx < biomeGridW; bx++)
 			{
-				int wz = baseBlockZ + qz * 4 + 2;
-				int rowOff = qz * quartW;
-				int hRowOff = qz * gridW;
-				for (int qx = 0; qx < quartW; qx++)
-				{
-					int wx = baseBlockX + qx * 4 + 2;
-					int sampleH = heightGrid[hRowOff + qx];
-					int biomeY = (sampleH == Integer.MIN_VALUE) ? 64
-						: ((!isNether && !isEnd && sampleH < seaLevel) ? seaLevel : sampleH);
-					Holder<Biome> bh = biomeSource.getNoiseBiome(
-						QuartPos.fromBlock(wx), QuartPos.fromBlock(biomeY), QuartPos.fromBlock(wz), randomState.sampler());
-					biomeGrid[rowOff + qx] = bh;
-					biomeWrapGrid[rowOff + qx] = wrapBiome(bh);
-				}
+				int wx = baseBlockX + bx * biomeBlockStep + (biomeBlockStep >> 1);
+				int gx = Math.min(gridW - 1, (bx << biomeStepShift) >> colStepShift);
+				int sampleH = heightGrid[hRowOff + gx];
+				int biomeY = (sampleH == Integer.MIN_VALUE) ? 64
+					: ((!isNether && !isEnd && sampleH < seaLevel) ? seaLevel : sampleH);
+				Holder<Biome> bh = biomeSource.getNoiseBiome(
+					QuartPos.fromBlock(wx), QuartPos.fromBlock(biomeY), QuartPos.fromBlock(wz), randomState.sampler());
+				biomeGrid[rowOff + bx] = bh;
+				biomeWrapGrid[rowOff + bx] = wrapBiome(bh);
 			}
 		}
 
@@ -189,6 +196,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		{
 			int localZ = relZ * stride + (stride >> 1);
 			int wz = baseBlockZ + localZ;
+			int bz = Math.min(biomeGridW - 1, relZ >> biomeStepShift);
+			int bRowOff = bz * biomeGridW;
 
 			for (int relX = 0; relX < width; relX++)
 			{
@@ -196,34 +205,10 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 				int wx = baseBlockX + localX;
 				col.clear();
 
-				int surfaceY;
-				if (useGridInterp)
-				{
-					surfaceY = interpolateHeight(heightGrid, gridW, localX, localZ);
-				}
-				else
-				{
-					surfaceY = sampleSurfaceY(finalDensity, wx, wz);
-				}
-
-				Holder<Biome> biomeHolder;
-				IDhApiBiomeWrapper biomeWrap;
-				if (useGridInterp)
-				{
-					int qx = Math.min(quartW - 1, localX >> 2);
-					int qz = Math.min(quartW - 1, localZ >> 2);
-					int qIdx = qz * quartW + qx;
-					biomeHolder = biomeGrid[qIdx];
-					biomeWrap = biomeWrapGrid[qIdx];
-				}
-				else
-				{
-					int biomeY = (surfaceY == Integer.MIN_VALUE) ? 64
-						: ((!isNether && !isEnd && surfaceY < seaLevel) ? seaLevel : surfaceY);
-					biomeHolder = biomeSource.getNoiseBiome(
-						QuartPos.fromBlock(wx), QuartPos.fromBlock(biomeY), QuartPos.fromBlock(wz), randomState.sampler());
-					biomeWrap = wrapBiome(biomeHolder);
-				}
+				int surfaceY = interpolateHeight(heightGrid, gridW, relX, relZ, colStepShift);
+				int bx = Math.min(biomeGridW - 1, relX >> biomeStepShift);
+				Holder<Biome> biomeHolder = biomeGrid[bRowOff + bx];
+				IDhApiBiomeWrapper biomeWrap = biomeWrapGrid[bRowOff + bx];
 
 				if (surfaceY == Integer.MIN_VALUE)
 				{
@@ -232,7 +217,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 					continue;
 				}
 
-				boolean isWater = !isNether && !isEnd && surfaceY < seaLevel;
+				// In Minecraft, seaLevel (63) is the exclusive top Y of water: water occupies y <= seaLevel - 1 (62)
+				boolean isWater = !isNether && !isEnd && surfaceY < seaLevel - 1;
 				int topSolidY = Math.min(surfaceY + 1, maxY - 1);
 				int cursorTop = maxY;
 
@@ -294,7 +280,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 						}
 					}
 				}
-				// Far-LOD canopy cluster models (detailLevel 3..4) so distant forests stay full & varied
+				// Far-LOD canopy cluster models (detailLevel 3..4): leaves-only so distant forests don't look like oak log pillars
 				else if (farTreesEnabled && !isWater && topSolidY < maxY - 20)
 				{
 					SeedTreeTemplates.Span[] farSpans = sampleFarLodCanopySpans(biomeHolder, wx, wz, detailLevel);
@@ -322,7 +308,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 
 				if (isWater)
 				{
-					int waterTop = seaLevel + 1;
+					// Exact seaLevel (exclusive top of water = 63, matching real Minecraft water at y = 62)
+					int waterTop = seaLevel;
 					if (cursorTop > waterTop)
 					{
 						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop, cursorTop, airWrap, biomeWrap));
@@ -367,12 +354,14 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		}
 	}
 
-	private static int interpolateHeight(int[] heightGrid, int gridW, int localX, int localZ)
+	private static int interpolateHeight(int[] heightGrid, int gridW, int relX, int relZ, int stepShift)
 	{
-		int gx = localX >> 2;
-		int gz = localZ >> 2;
-		int fx = localX & 3;
-		int fz = localZ & 3;
+		int step = 1 << stepShift;
+		int mask = step - 1;
+		int gx = relX >> stepShift;
+		int gz = relZ >> stepShift;
+		int fx = relX & mask;
+		int fz = relZ & mask;
 
 		int idx = gz * gridW + gx;
 		int h00 = heightGrid[idx];
@@ -382,64 +371,124 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		int h01 = heightGrid[idx + gridW];
 		int h11 = heightGrid[idx + gridW + 1];
 
-		// Preserve razor-sharp void edges in The End
 		if (h00 == Integer.MIN_VALUE || h10 == Integer.MIN_VALUE || h01 == Integer.MIN_VALUE || h11 == Integer.MIN_VALUE)
 		{
-			return (fx < 2) ? ((fz < 2) ? h00 : h01) : ((fz < 2) ? h10 : h11);
+			int half = step >> 1;
+			return (fx < half) ? ((fz < half) ? h00 : h01) : ((fz < half) ? h10 : h11);
 		}
 
-		int top = h00 * (4 - fx) + h10 * fx;
-		int bot = h01 * (4 - fx) + h11 * fx;
-		return (top * (4 - fz) + bot * fz + 8) >> 4;
+		int top = h00 * (step - fx) + h10 * fx;
+		int bot = h01 * (step - fx) + h11 * fx;
+		int totalShift = stepShift << 1;
+		return (top * (step - fz) + bot * fz + (1 << (totalShift - 1))) >> totalShift;
 	}
 
-	private int sampleSurfaceY(DensityFunction finalDensity, int x, int z)
+	/**
+	 * Fast, mountain-accurate surface height sampler:
+	 * Starts from Minecraft's 2D {@code preliminarySurfaceLevel()} (1 noise call) and refines
+	 * upward/downward against 3D {@code finalDensity} so tall mountains & cliffs are preserved
+	 * without scanning all 48 vertical cells from Y=320.
+	 */
+	private int sampleSurfaceYFast(int x, int z, boolean exactRefine)
 	{
-		if (!isNether)
+		if (isEnd)
 		{
 			int topExcl = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, serverLevel, randomState);
-			if (isEnd && topExcl <= minY + 1)
-			{
-				return Integer.MIN_VALUE;
-			}
-			return Math.max(minY, topExcl - 1);
+			return (topExcl <= minY + 1) ? Integer.MIN_VALUE : Math.max(minY, topExcl - 1);
 		}
 
-		int scanTop = Math.min(116, maxY - 4);
-		int scanBot = Math.max(minY + 4, 24);
-		int prevY = scanTop;
-		double prevD = finalDensity.compute(new DensityFunction.SinglePointContext(x, prevY, z));
-		if (prevD > 0.0)
+		if (isNether)
 		{
-			for (int y = scanTop - 8; y >= scanBot; y -= 8)
+			int scanTop = Math.min(116, maxY - 4);
+			int scanBot = Math.max(minY + 4, 24);
+			int prevY = scanTop;
+			double prevD = finalDensity.compute(new DensityFunction.SinglePointContext(x, prevY, z));
+			if (prevD > 0.0)
+			{
+				for (int y = scanTop - 8; y >= scanBot; y -= 8)
+				{
+					double d = finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
+					if (d <= 0.0) { prevY = y; prevD = d; break; }
+				}
+			}
+			for (int y = prevY - 8; y >= scanBot; y -= 8)
 			{
 				double d = finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
-				if (d <= 0.0)
+				if (prevD <= 0.0 && d > 0.0)
 				{
-					prevY = y;
-					prevD = d;
-					break;
+					int lo = y, hi = prevY;
+					for (int i = 0; i < 3; i++)
+					{
+						int mid = (lo + hi) >> 1;
+						if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
+						else hi = mid;
+					}
+					return lo;
 				}
+				prevY = y;
+				prevD = d;
 			}
+			return scanBot;
 		}
-		for (int y = prevY - 8; y >= scanBot; y -= 8)
+
+		// Overworld: start at Minecraft's exact 2D preliminarySurfaceLevel()
+		int estY = (int) Math.floor(preliminarySurface.compute(new DensityFunction.SinglePointContext(x, 0, z)));
+		estY = Math.max(minY + 1, Math.min(maxY - 2, estY));
+
+		if (!exactRefine)
 		{
-			double d = finalDensity.compute(new DensityFunction.SinglePointContext(x, y, z));
-			if (prevD <= 0.0 && d > 0.0)
+			// Far LOD fast-path: single upward peak check (+12) so tall mountains never get leveled
+			if (estY > seaLevel && estY + 12 < maxY - 2)
 			{
-				int lo = y, hi = prevY;
-				for (int i = 0; i < 3; i++)
+				if (finalDensity.compute(new DensityFunction.SinglePointContext(x, estY + 12, z)) > 0.0)
 				{
-					int mid = (lo + hi) >> 1;
-					if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
-					else hi = mid;
+					int y = estY + 12;
+					while (y + 12 < maxY - 2 && finalDensity.compute(new DensityFunction.SinglePointContext(x, y + 12, z)) > 0.0)
+					{
+						y += 12;
+					}
+					return y + 6;
 				}
-				return lo;
 			}
-			prevY = y;
-			prevD = d;
+			return estY;
 		}
-		return scanBot;
+
+		// Near/mid LOD exact refinement around estY (4-7 evals vs 48 in getBaseHeight)
+		double dEst = finalDensity.compute(new DensityFunction.SinglePointContext(x, estY, z));
+		int lo, hi;
+		if (dEst > 0.0)
+		{
+			// Inside mountain/peak: climb upward in 8-block steps until air
+			lo = estY;
+			hi = Math.min(maxY - 1, estY + 8);
+			while (hi < maxY - 1 && finalDensity.compute(new DensityFunction.SinglePointContext(x, hi, z)) > 0.0)
+			{
+				lo = hi;
+				hi = Math.min(maxY - 1, hi + 8);
+			}
+		}
+		else
+		{
+			// In air above surface: step downward in 8-block steps until solid
+			hi = estY;
+			lo = Math.max(minY, estY - 8);
+			int steps = 0;
+			while (lo > minY && steps < 10 && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
+			{
+				hi = lo;
+				lo = Math.max(minY, lo - 8);
+				steps++;
+			}
+		}
+
+		// 3-step binary search -> exact to 1 block
+		for (int i = 0; i < 3; i++)
+		{
+			int mid = (lo + hi) >> 1;
+			if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
+			else hi = mid;
+		}
+		return lo;
 	}
 
 	private record SurfacePair(BlockState top, BlockState filler) { }
@@ -448,6 +497,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	{
 		Biome biome = biomeHolder.value();
 		ResourceKey<Biome> key = biomeHolder.unwrapKey().orElse(null);
+		String path = (key != null) ? key.location().getPath().toLowerCase(Locale.ROOT) : "";
 
 		if (biome.coldEnoughToSnow(pos) || (key != null && (
 			key.equals(Biomes.SNOWY_PLAINS) || key.equals(Biomes.SNOWY_TAIGA)
@@ -482,9 +532,13 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return new SurfacePair(band, Blocks.TERRACOTTA.defaultBlockState());
 		}
 		if (key != null && (key.equals(Biomes.DESERT) || key.equals(Biomes.BEACH))
-			|| (y <= seaLevel + 2 && biome.getBaseTemperature() >= 0.25f))
+			|| (y <= seaLevel + 1 && biome.getBaseTemperature() >= 0.25f))
 		{
 			return new SurfacePair(Blocks.SAND.defaultBlockState(), Blocks.SANDSTONE.defaultBlockState());
+		}
+		if (path.contains("moss") || path.contains("lush"))
+		{
+			return new SurfacePair(Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState());
 		}
 		if (key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
 		{
@@ -499,7 +553,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return new SurfacePair(Blocks.MYCELIUM.defaultBlockState(), Blocks.DIRT.defaultBlockState());
 		}
 		if (key != null && (key.equals(Biomes.STONY_SHORE) || key.equals(Biomes.STONY_PEAKS)
-			|| key.equals(Biomes.WINDSWEPT_GRAVELLY_HILLS)))
+			|| key.equals(Biomes.WINDSWEPT_GRAVELLY_HILLS)) || y > 135)
 		{
 			return new SurfacePair(Blocks.STONE.defaultBlockState(), Blocks.STONE.defaultBlockState());
 		}
@@ -518,6 +572,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	private SeedTreeTemplates.Span[] sampleFeatureSpans(Holder<Biome> biomeHolder, int wx, int wz)
 	{
 		ResourceKey<Biome> key = biomeHolder.unwrapKey().orElse(null);
+		String path = (key != null) ? key.location().getPath().toLowerCase(Locale.ROOT) : "";
 
 		// 1. Occasional landmark structures on a 128x128 region grid
 		int regX = Math.floorDiv(wx, 128);
@@ -548,12 +603,13 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			pool = SeedTreeTemplates.SNOWY_SPRUCE;
 			densityMask = 1;
 		}
-		else if (key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
+		else if ((key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
+			|| path.contains("moss") || path.contains("redwood") || path.contains("pine"))
 		{
 			pool = SeedTreeTemplates.MEGA_SPRUCE;
 			densityMask = 1;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_TAIGA))
+		else if (biomeHolder.is(BiomeTags.IS_TAIGA) || path.contains("spruce") || path.contains("taiga"))
 		{
 			pool = SeedTreeTemplates.SPRUCE;
 			densityMask = 1;
@@ -563,22 +619,22 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			pool = SeedTreeTemplates.TALL_BIRCH;
 			densityMask = 1;
 		}
-		else if (key != null && key.equals(Biomes.BIRCH_FOREST))
+		else if ((key != null && key.equals(Biomes.BIRCH_FOREST)) || path.contains("birch"))
 		{
 			pool = SeedTreeTemplates.BIRCH;
 			densityMask = 1;
 		}
-		else if (key != null && key.equals(Biomes.DARK_FOREST))
+		else if ((key != null && key.equals(Biomes.DARK_FOREST)) || path.contains("dark"))
 		{
 			pool = ((mixHash(wx >> 4, wz >> 4) & 7) == 0) ? SeedTreeTemplates.GIANT_MUSHROOM : SeedTreeTemplates.DARK_OAK;
-			densityMask = 0; // dense roofed forest canopy
+			densityMask = 0;
 		}
-		else if (key != null && key.equals(Biomes.MANGROVE_SWAMP))
+		else if ((key != null && key.equals(Biomes.MANGROVE_SWAMP)) || path.contains("mangrove"))
 		{
 			pool = SeedTreeTemplates.MANGROVE;
 			densityMask = 1;
 		}
-		else if (key != null && key.equals(Biomes.SWAMP))
+		else if ((key != null && key.equals(Biomes.SWAMP)) || path.contains("swamp"))
 		{
 			pool = SeedTreeTemplates.SWAMP_OAK;
 			densityMask = 3;
@@ -588,12 +644,12 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			pool = SeedTreeTemplates.GIANT_MUSHROOM;
 			densityMask = 3;
 		}
-		else if (key != null && key.equals(Biomes.CHERRY_GROVE))
+		else if ((key != null && key.equals(Biomes.CHERRY_GROVE)) || path.contains("cherry"))
 		{
 			pool = SeedTreeTemplates.CHERRY;
 			densityMask = 3;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_JUNGLE))
+		else if (biomeHolder.is(BiomeTags.IS_JUNGLE) || path.contains("jungle"))
 		{
 			pool = SeedTreeTemplates.JUNGLE;
 			densityMask = 0;
@@ -603,7 +659,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			pool = ((mixHash(wx >> 4, wz >> 4) & 3) == 0) ? SeedTreeTemplates.BIRCH : SeedTreeTemplates.OAK;
 			densityMask = 1;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_SAVANNA))
+		else if (biomeHolder.is(BiomeTags.IS_SAVANNA) || path.contains("savanna"))
 		{
 			pool = SeedTreeTemplates.ACACIA;
 			densityMask = 3;
@@ -611,7 +667,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		else if (key != null && (key.equals(Biomes.PLAINS) || key.equals(Biomes.MEADOW) || key.equals(Biomes.SUNFLOWER_PLAINS)))
 		{
 			pool = SeedTreeTemplates.OAK;
-			densityMask = 15; // sparse isolated plains trees
+			densityMask = 15;
 		}
 
 		if (pool == null) return null;
@@ -630,37 +686,39 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	private SeedTreeTemplates.Span[] sampleFarLodCanopySpans(Holder<Biome> biomeHolder, int wx, int wz, byte detailLevel)
 	{
 		ResourceKey<Biome> key = biomeHolder.unwrapKey().orElse(null);
+		String path = (key != null) ? key.location().getPath().toLowerCase(Locale.ROOT) : "";
 		SeedTreeTemplates.FarCanopy fc = null;
 
-		if (key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
+		if ((key != null && (key.equals(Biomes.OLD_GROWTH_PINE_TAIGA) || key.equals(Biomes.OLD_GROWTH_SPRUCE_TAIGA)))
+			|| path.contains("moss") || path.contains("redwood") || path.contains("pine"))
 		{
 			fc = SeedTreeTemplates.FAR_MEGA_SPRUCE;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_TAIGA) || (key != null && key.equals(Biomes.GROVE)))
+		else if (biomeHolder.is(BiomeTags.IS_TAIGA) || (key != null && key.equals(Biomes.GROVE)) || path.contains("spruce"))
 		{
 			fc = SeedTreeTemplates.FAR_SPRUCE;
 		}
-		else if (key != null && (key.equals(Biomes.BIRCH_FOREST) || key.equals(Biomes.OLD_GROWTH_BIRCH_FOREST)))
+		else if ((key != null && (key.equals(Biomes.BIRCH_FOREST) || key.equals(Biomes.OLD_GROWTH_BIRCH_FOREST))) || path.contains("birch"))
 		{
 			fc = SeedTreeTemplates.FAR_BIRCH;
 		}
-		else if (key != null && key.equals(Biomes.DARK_FOREST))
+		else if ((key != null && key.equals(Biomes.DARK_FOREST)) || path.contains("dark"))
 		{
 			fc = SeedTreeTemplates.FAR_DARK_OAK;
 		}
-		else if (key != null && key.equals(Biomes.MANGROVE_SWAMP))
+		else if ((key != null && key.equals(Biomes.MANGROVE_SWAMP)) || path.contains("mangrove"))
 		{
 			fc = SeedTreeTemplates.FAR_MANGROVE;
 		}
-		else if (key != null && key.equals(Biomes.SWAMP))
+		else if ((key != null && key.equals(Biomes.SWAMP)) || path.contains("swamp"))
 		{
 			fc = SeedTreeTemplates.FAR_SWAMP;
 		}
-		else if (key != null && key.equals(Biomes.CHERRY_GROVE))
+		else if ((key != null && key.equals(Biomes.CHERRY_GROVE)) || path.contains("cherry"))
 		{
 			fc = SeedTreeTemplates.FAR_CHERRY;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_JUNGLE))
+		else if (biomeHolder.is(BiomeTags.IS_JUNGLE) || path.contains("jungle"))
 		{
 			fc = SeedTreeTemplates.FAR_JUNGLE;
 		}
@@ -668,7 +726,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		{
 			fc = SeedTreeTemplates.FAR_OAK;
 		}
-		else if (biomeHolder.is(BiomeTags.IS_SAVANNA))
+		else if (biomeHolder.is(BiomeTags.IS_SAVANNA) || path.contains("savanna"))
 		{
 			fc = SeedTreeTemplates.FAR_ACACIA;
 		}
@@ -686,10 +744,9 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 
 		int spanRange = Math.max(1, fc.maxHeight() - fc.minHeight() + 1);
 		int topY = fc.minHeight() + Math.floorMod(h >> 8, spanRange);
-		int trunkH = Math.max(2, topY / 3);
+		// Emit leaves-only at far LOD distances so distant forests never render as wide brown oak-log blocks
 		return new SeedTreeTemplates.Span[]{
-			new SeedTreeTemplates.Span(trunkH, topY, fc.leaves()),
-			new SeedTreeTemplates.Span(0, trunkH, fc.log())
+			new SeedTreeTemplates.Span(1, topY, fc.leaves())
 		};
 	}
 

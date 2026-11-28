@@ -322,7 +322,7 @@ public class Config
 					public static ConfigUISpacer fadeSpacer = new ConfigUISpacer.Builder().build();
 					
 					public static ConfigEntry<Boolean> ditherDhFade = new ConfigEntry.Builder<Boolean>()
-						.set(true)
+						.set(false)
 						.comment(""
 							+ "If true LODs will fade away as you get closer to them. \n"
 							+ "If false LODs will cut off abruptly at a set distance from the camera. \n"
@@ -813,7 +813,7 @@ public class Config
 					public static ConfigUIComment cullingHeader = new ConfigUIComment.Builder().setParentConfigClass(Culling.class).build();
 					
 					public static ConfigEntry<Float> overdrawPrevention = new ConfigEntry.Builder<Float>()
-						.setMinDefaultMax(-1.0f, -1.0f, 1.0f)
+						.setMinDefaultMax(-1.0f, 0.2f, 1.0f)
 						.comment(""
 							+ "Determines how far from the camera Distant Horizons will start rendering. \n"
 							+ "Measured as a percentage of the vanilla render distance.\n"
