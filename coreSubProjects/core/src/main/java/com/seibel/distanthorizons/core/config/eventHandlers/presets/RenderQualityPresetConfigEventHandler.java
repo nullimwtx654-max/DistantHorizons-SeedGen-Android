@@ -71,7 +71,7 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, EDhApiTransparency.DISABLED);
 				this.put(EDhApiQualityPreset.LOW, EDhApiTransparency.DISABLED); // should be fake if/when fake is fixed
-				this.put(EDhApiQualityPreset.MEDIUM, EDhApiTransparency.COMPLETE);
+				this.put(EDhApiQualityPreset.MEDIUM, EDhApiTransparency.DISABLED);
 				this.put(EDhApiQualityPreset.HIGH, EDhApiTransparency.COMPLETE);
 				this.put(EDhApiQualityPreset.EXTREME, EDhApiTransparency.COMPLETE);
 			}});

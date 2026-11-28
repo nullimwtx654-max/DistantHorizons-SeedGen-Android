@@ -308,13 +308,56 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 				{
 					// Exact seaLevel (exclusive top of water = 63, matching real Minecraft water at y = 62)
 					int waterTop = seaLevel;
-					if (cursorTop > waterTop)
+					ResourceKey<Biome> wKey = biomeHolder.unwrapKey().orElse(null);
+					boolean isFrozenOcean = wKey != null && (wKey.equals(Biomes.FROZEN_OCEAN) || wKey.equals(Biomes.DEEP_FROZEN_OCEAN));
+					boolean isFrozenRiver = wKey != null && wKey.equals(Biomes.FROZEN_RIVER);
+
+					if (isFrozenOcean)
 					{
-						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop, cursorTop, airWrap, biomeWrap));
+						int iceCell = mixHash(Math.floorDiv(wx, 24), Math.floorDiv(wz, 24));
+						if ((iceCell & 3) == 0)
+						{
+							// Deterministic iceberg silhouette on frozen oceans
+							int cx = Math.floorDiv(wx, 24) * 24 + 12;
+							int cz = Math.floorDiv(wz, 24) * 24 + 12;
+							int dist2 = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
+							if (dist2 < 64)
+							{
+								int bergH = 3 + ((64 - dist2) >> 3) + ((iceCell >> 4) & 3);
+								int bergTop = Math.min(maxY, waterTop + bergH);
+								if (cursorTop > bergTop)
+								{
+									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, bergTop, cursorTop, airWrap, biomeWrap));
+								}
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, bergTop - 1, bergTop, wrapBlock(Blocks.SNOW_BLOCK.defaultBlockState()), biomeWrap));
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 14, waterTop - 2, bergTop - 1, wrapBlock(Blocks.PACKED_ICE.defaultBlockState()), biomeWrap));
+								if (waterTop - 2 > topSolidY)
+								{
+									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 10, topSolidY, waterTop - 2, waterWrap, biomeWrap));
+								}
+								cursorTop = topSolidY;
+							}
+						}
 					}
-					if (waterTop > topSolidY)
+
+					if (cursorTop > topSolidY)
 					{
-						col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 13, topSolidY, waterTop, waterWrap, biomeWrap));
+						if (cursorTop > waterTop)
+						{
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop, cursorTop, airWrap, biomeWrap));
+						}
+						if (isFrozenRiver && waterTop > topSolidY)
+						{
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop - 1, waterTop, wrapBlock(Blocks.ICE.defaultBlockState()), biomeWrap));
+							if (waterTop - 1 > topSolidY)
+							{
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 12, topSolidY, waterTop - 1, waterWrap, biomeWrap));
+							}
+						}
+						else if (waterTop > topSolidY)
+						{
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 13, topSolidY, waterTop, waterWrap, biomeWrap));
+						}
 					}
 					BlockState seabed = (biomeHolder.is(BiomeTags.IS_OCEAN) && surfaceY < seaLevel - 10)
 						? Blocks.GRAVEL.defaultBlockState() : Blocks.SAND.defaultBlockState();
@@ -429,35 +472,35 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return scanBot;
 		}
 
-		// Overworld: top-down scan from y=144 (climbing up for high peaks) so caves at seaLevel never flatten hills
-		int probeY = Math.min(maxY - 2, 144);
+		// Overworld: top-down 8-block scan (exact MC vertical noise cell size) so small islands are never skipped
+		int probeY = Math.min(maxY - 2, 128);
 		int lo = minY;
 		int hi = probeY;
 		if (finalDensity.compute(new DensityFunction.SinglePointContext(x, probeY, z)) > 0.0)
 		{
-			// High mountain peak above y=144: climb upward in 16-block steps until air
+			// Mountain peak above y=128: climb upward in 8-block steps until air
 			lo = probeY;
-			hi = Math.min(maxY - 1, probeY + 16);
+			hi = Math.min(maxY - 1, probeY + 8);
 			while (hi < maxY - 1 && finalDensity.compute(new DensityFunction.SinglePointContext(x, hi, z)) > 0.0)
 			{
 				lo = hi;
-				hi = Math.min(maxY - 1, hi + 16);
+				hi = Math.min(maxY - 1, hi + 8);
 			}
 		}
 		else
 		{
-			// Scan downward in 16-block steps to find the true topmost surface (never fooled by caves underneath)
+			// Scan downward in 8-block steps to catch every small island and coastline accurately
 			hi = probeY;
-			lo = Math.max(minY, probeY - 16);
+			lo = Math.max(minY, probeY - 8);
 			while (lo > minY && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
 			{
 				hi = lo;
-				lo = Math.max(minY, lo - 16);
+				lo = Math.max(minY, lo - 8);
 			}
 		}
 
-		// Binary search inside [lo, hi]: 4 steps (exact 1-block) for near/mid LODs, 2 steps for far LODs
-		int iters = exactRefine ? 4 : 2;
+		// Binary search inside 8-block bracket: 3 steps (exact 1-block) for near/mid LODs, 2 steps for far LODs
+		int iters = exactRefine ? 3 : 2;
 		for (int i = 0; i < iters; i++)
 		{
 			int mid = (lo + hi) >> 1;
@@ -507,7 +550,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			};
 			return new SurfacePair(band, Blocks.TERRACOTTA.defaultBlockState());
 		}
-		if (key != null && (key.equals(Biomes.DESERT) || key.equals(Biomes.BEACH) || key.equals(Biomes.SNOWY_BEACH)))
+		if (key != null && (key.equals(Biomes.DESERT) || ((key.equals(Biomes.BEACH) || key.equals(Biomes.SNOWY_BEACH)) && y <= seaLevel + 3)))
 		{
 			return new SurfacePair(Blocks.SAND.defaultBlockState(), Blocks.SANDSTONE.defaultBlockState());
 		}

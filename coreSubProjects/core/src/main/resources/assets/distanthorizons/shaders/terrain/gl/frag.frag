@@ -146,30 +146,10 @@ void main()
     
     float viewDist = length(vertexWorldPos);
     
-    if (uDitherDhRendering)
+    // Clean near-clip without Bayer checkerboard dithering (fixes mobile/OpenLTW dither artifacts)
+    if (viewDist < uClipDistance && uClipDistance > 0.0)
     {
-        // Dither out the fragment based on distance and noise.
-        // Dithering is used since it works for both opaque and transparent rendering
-
-        // noise increases as the distance increases
-        // the fragCoord is used since it is stable and small so the dithering is cleaner
-        float worldNoise = bayerMatrix4x4(gl_FragCoord.xy);
-        // minor fudge factor to make sure all pixels fade out
-        // if not included 1 in 16 pixels would never fade away
-        worldNoise += 0.001;
-        
-        float fadeStep = smoothstep(uClipDistance, uClipDistance * 1.5, viewDist);
-        if (fadeStep <= worldNoise)
-        {
-            discard;
-        }
-    }
-    else
-    {
-        if (viewDist < uClipDistance && uClipDistance > 0.0)
-        {
-            discard;
-        }
+        discard;
     }
     
     if (uNoiseEnabled

@@ -24,6 +24,7 @@ import com.seibel.distanthorizons.api.enums.config.EDhApiDataCompressionMode;
 import com.seibel.distanthorizons.api.enums.config.EDhApiMcRenderingFadeMode;
 import com.seibel.distanthorizons.api.enums.rendering.EDhApiFogColorMode;
 import com.seibel.distanthorizons.api.enums.rendering.EDhApiFogFalloff;
+import com.seibel.distanthorizons.api.enums.rendering.EDhApiTransparency;
 import com.seibel.distanthorizons.api.interfaces.render.IDhApiCustomRenderObjectFactory;
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiBeforeRenderEvent;
 import com.seibel.distanthorizons.core.api.internal.ClientApi;
@@ -231,7 +232,8 @@ public class Initializer
 			{
 				Config.Client.Advanced.Graphics.Quality.ditherDhFade.set(false);
 			}
-			Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.55f);
+			Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.7f);
+			Config.Client.Advanced.Graphics.Quality.transparency.set(EDhApiTransparency.DISABLED);
 			Config.Client.Advanced.Graphics.NoiseTexture.enableNoiseTexture.set(false);
 			Config.Client.Advanced.Graphics.Fog.enableDhFog.set(true);
 			Config.Client.Advanced.Graphics.Fog.colorMode.set(EDhApiFogColorMode.USE_SKY_COLOR);
