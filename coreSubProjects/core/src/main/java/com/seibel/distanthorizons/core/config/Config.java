@@ -462,7 +462,7 @@ public class Config
 						.build();
 					
 					public static ConfigEntry<EDhApiFogColorMode> colorMode = new ConfigEntry.Builder<EDhApiFogColorMode>()
-						.set(EDhApiFogColorMode.USE_WORLD_FOG_COLOR)
+						.set(EDhApiFogColorMode.USE_SKY_COLOR)
 						.comment(""
 							+ "What color should fog use? \n"
 							+ "\n"
@@ -481,7 +481,7 @@ public class Config
 					
 					
 					public static ConfigEntry<Float> farFogStart = new ConfigEntry.Builder<Float>()
-						.setMinDefaultMax(FOG_RANGE_MIN, 0.4f, FOG_RANGE_MAX)
+						.setMinDefaultMax(FOG_RANGE_MIN, 0.55f, FOG_RANGE_MAX)
 						.comment(""
 							+ "At what distance should the far fog start? \n"
 							+ "\n"
@@ -491,7 +491,7 @@ public class Config
 						.build();
 					
 					public static ConfigEntry<Float> farFogEnd = new ConfigEntry.Builder<Float>()
-						.setMinDefaultMax(FOG_RANGE_MIN, 1.0f, FOG_RANGE_MAX)
+						.setMinDefaultMax(FOG_RANGE_MIN, 0.98f, FOG_RANGE_MAX)
 						.comment(""
 							+ "Where should the far fog end? \n"
 							+ "\n"
@@ -519,7 +519,7 @@ public class Config
 						.build();
 					
 					public static ConfigEntry<EDhApiFogFalloff> farFogFalloff = new ConfigEntry.Builder<EDhApiFogFalloff>()
-						.set(EDhApiFogFalloff.EXPONENTIAL_SQUARED)
+						.set(EDhApiFogFalloff.LINEAR)
 						.comment(""
 							+ "How should the fog thickness should be calculated? \n"
 							+ "\n"
@@ -640,7 +640,7 @@ public class Config
 					public static ConfigUIComment noiseTextureHeader = new ConfigUIComment.Builder().setParentConfigClass(NoiseTexture.class).build();
 					
 					public static ConfigEntry<Boolean> enableNoiseTexture = new ConfigEntry.Builder<Boolean>()
-						.set(true)
+						.set(false)
 						.comment(""
 							+ "Should a noise texture be applied to LODs? \n"
 							+ "\n"
@@ -813,7 +813,7 @@ public class Config
 					public static ConfigUIComment cullingHeader = new ConfigUIComment.Builder().setParentConfigClass(Culling.class).build();
 					
 					public static ConfigEntry<Float> overdrawPrevention = new ConfigEntry.Builder<Float>()
-						.setMinDefaultMax(-1.0f, 0.2f, 1.0f)
+						.setMinDefaultMax(-1.0f, 0.55f, 1.0f)
 						.comment(""
 							+ "Determines how far from the camera Distant Horizons will start rendering. \n"
 							+ "Measured as a percentage of the vanilla render distance.\n"

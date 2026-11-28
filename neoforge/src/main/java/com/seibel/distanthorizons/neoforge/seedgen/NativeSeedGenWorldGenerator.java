@@ -140,7 +140,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		//    - detailLevel 0 (stride 1): 4-block step (17x17 = 289 samples instead of 4096)
 		//    - detailLevel 1 (stride 2): 8-block step (17x17 = 289 samples)
 		//    - detailLevel >= 2 (stride >= 4): 2-column step (33x33 = 1089 samples instead of 4096)
-		int colStepShift = (stride < 4) ? (2 - detailLevel) : 1;
+		int colStepShift = 1;
 		int colStep = 1 << colStepShift;
 		int gridW = (width >> colStepShift) + 1;
 		int[] heightGrid = new int[gridW * gridW];
@@ -429,15 +429,15 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return scanBot;
 		}
 
-		// Overworld: seaLevel-anchored bracket + binary search on finalDensity (5-9 evals vs 48 in getBaseHeight)
-		int startY = Math.max(minY + 1, Math.min(maxY - 2, seaLevel));
-		double dSea = finalDensity.compute(new DensityFunction.SinglePointContext(x, startY, z));
-		int lo, hi;
-		if (dSea > 0.0)
+		// Overworld: top-down scan from y=144 (climbing up for high peaks) so caves at seaLevel never flatten hills
+		int probeY = Math.min(maxY - 2, 144);
+		int lo = minY;
+		int hi = probeY;
+		if (finalDensity.compute(new DensityFunction.SinglePointContext(x, probeY, z)) > 0.0)
 		{
-			// Land / hills / mountains: climb upward in 16-block jumps until air (preserves full peaks up to maxY)
-			lo = startY;
-			hi = Math.min(maxY - 1, startY + 16);
+			// High mountain peak above y=144: climb upward in 16-block steps until air
+			lo = probeY;
+			hi = Math.min(maxY - 1, probeY + 16);
 			while (hi < maxY - 1 && finalDensity.compute(new DensityFunction.SinglePointContext(x, hi, z)) > 0.0)
 			{
 				lo = hi;
@@ -446,15 +446,13 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		}
 		else
 		{
-			// Ocean / river / low valley: step downward in 12-block jumps until solid
-			hi = startY;
-			lo = Math.max(minY, startY - 12);
-			int steps = 0;
-			while (lo > minY && steps < 8 && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
+			// Scan downward in 16-block steps to find the true topmost surface (never fooled by caves underneath)
+			hi = probeY;
+			lo = Math.max(minY, probeY - 16);
+			while (lo > minY && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
 			{
 				hi = lo;
-				lo = Math.max(minY, lo - 12);
-				steps++;
+				lo = Math.max(minY, lo - 16);
 			}
 		}
 
@@ -509,8 +507,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			};
 			return new SurfacePair(band, Blocks.TERRACOTTA.defaultBlockState());
 		}
-		if (key != null && (key.equals(Biomes.DESERT) || key.equals(Biomes.BEACH))
-			|| (y <= seaLevel + 1 && biome.getBaseTemperature() >= 0.25f))
+		if (key != null && (key.equals(Biomes.DESERT) || key.equals(Biomes.BEACH) || key.equals(Biomes.SNOWY_BEACH)))
 		{
 			return new SurfacePair(Blocks.SAND.defaultBlockState(), Blocks.SANDSTONE.defaultBlockState());
 		}

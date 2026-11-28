@@ -53,7 +53,7 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, EDhApiVerticalQuality.HEIGHT_MAP);
 				this.put(EDhApiQualityPreset.LOW, EDhApiVerticalQuality.LOW);
-				this.put(EDhApiQualityPreset.MEDIUM, EDhApiVerticalQuality.MEDIUM);
+				this.put(EDhApiQualityPreset.MEDIUM, EDhApiVerticalQuality.HIGH);
 				this.put(EDhApiQualityPreset.HIGH, EDhApiVerticalQuality.HIGH);
 				this.put(EDhApiQualityPreset.EXTREME, EDhApiVerticalQuality.EXTREME);
 			}});
@@ -62,7 +62,7 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, EDhApiHorizontalQuality.LOWEST);
 				this.put(EDhApiQualityPreset.LOW, EDhApiHorizontalQuality.LOW);
-				this.put(EDhApiQualityPreset.MEDIUM, EDhApiHorizontalQuality.MEDIUM);
+				this.put(EDhApiQualityPreset.MEDIUM, EDhApiHorizontalQuality.HIGH);
 				this.put(EDhApiQualityPreset.HIGH, EDhApiHorizontalQuality.HIGH);
 				this.put(EDhApiQualityPreset.EXTREME, EDhApiHorizontalQuality.EXTREME);
 			}});
@@ -88,10 +88,10 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			new HashMap<EDhApiQualityPreset, EDhApiMcRenderingFadeMode>()
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, EDhApiMcRenderingFadeMode.NONE);
-				this.put(EDhApiQualityPreset.LOW, EDhApiMcRenderingFadeMode.SINGLE_PASS);
-				this.put(EDhApiQualityPreset.MEDIUM, EDhApiMcRenderingFadeMode.DOUBLE_PASS);
-				this.put(EDhApiQualityPreset.HIGH, EDhApiMcRenderingFadeMode.DOUBLE_PASS);
-				this.put(EDhApiQualityPreset.EXTREME, EDhApiMcRenderingFadeMode.DOUBLE_PASS);
+				this.put(EDhApiQualityPreset.LOW, EDhApiMcRenderingFadeMode.NONE);
+				this.put(EDhApiQualityPreset.MEDIUM, EDhApiMcRenderingFadeMode.NONE);
+				this.put(EDhApiQualityPreset.HIGH, EDhApiMcRenderingFadeMode.NONE);
+				this.put(EDhApiQualityPreset.EXTREME, EDhApiMcRenderingFadeMode.NONE);
 			}});
 	private final ConfigPresetOptions<EDhApiQualityPreset, Boolean> antiAliasing = new ConfigPresetOptions<>(Config.Client.Advanced.Graphics.enableAntiAliasing,
 			new HashMap<EDhApiQualityPreset, Boolean>()
@@ -106,10 +106,10 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			new HashMap<EDhApiQualityPreset, Boolean>()
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, false);
-				this.put(EDhApiQualityPreset.LOW, true);
-				this.put(EDhApiQualityPreset.MEDIUM, true);
-				this.put(EDhApiQualityPreset.HIGH, true);
-				this.put(EDhApiQualityPreset.EXTREME, true);
+				this.put(EDhApiQualityPreset.LOW, false);
+				this.put(EDhApiQualityPreset.MEDIUM, false);
+				this.put(EDhApiQualityPreset.HIGH, false);
+				this.put(EDhApiQualityPreset.EXTREME, false);
 			}});
 	private final ConfigPresetOptions<EDhApiQualityPreset, Boolean> caveCulling = new ConfigPresetOptions<>(Config.Client.Advanced.Graphics.Culling.enableCaveCulling,
 			new HashMap<EDhApiQualityPreset, Boolean>()
@@ -125,7 +125,7 @@ public class RenderQualityPresetConfigEventHandler extends AbstractPresetConfigE
 			{{
 				this.put(EDhApiQualityPreset.MINIMUM, 0);
 				this.put(EDhApiQualityPreset.LOW, 1);
-				this.put(EDhApiQualityPreset.MEDIUM, 3);
+				this.put(EDhApiQualityPreset.MEDIUM, 1);
 				this.put(EDhApiQualityPreset.HIGH, 3);
 				this.put(EDhApiQualityPreset.EXTREME, 3);
 			}});

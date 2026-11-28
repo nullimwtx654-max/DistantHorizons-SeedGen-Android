@@ -22,6 +22,8 @@ package com.seibel.distanthorizons.core;
 import com.github.luben.zstd.ZstdOutputStream;
 import com.seibel.distanthorizons.api.enums.config.EDhApiDataCompressionMode;
 import com.seibel.distanthorizons.api.enums.config.EDhApiMcRenderingFadeMode;
+import com.seibel.distanthorizons.api.enums.rendering.EDhApiFogColorMode;
+import com.seibel.distanthorizons.api.enums.rendering.EDhApiFogFalloff;
 import com.seibel.distanthorizons.api.interfaces.render.IDhApiCustomRenderObjectFactory;
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiBeforeRenderEvent;
 import com.seibel.distanthorizons.core.api.internal.ClientApi;
@@ -229,10 +231,13 @@ public class Initializer
 			{
 				Config.Client.Advanced.Graphics.Quality.ditherDhFade.set(false);
 			}
-			if (Config.Client.Advanced.Graphics.Culling.overdrawPrevention.get() < 0.0f)
-			{
-				Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.2f);
-			}
+			Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.55f);
+			Config.Client.Advanced.Graphics.NoiseTexture.enableNoiseTexture.set(false);
+			Config.Client.Advanced.Graphics.Fog.enableDhFog.set(true);
+			Config.Client.Advanced.Graphics.Fog.colorMode.set(EDhApiFogColorMode.USE_SKY_COLOR);
+			Config.Client.Advanced.Graphics.Fog.farFogStart.set(0.55f);
+			Config.Client.Advanced.Graphics.Fog.farFogEnd.set(0.98f);
+			Config.Client.Advanced.Graphics.Fog.farFogFalloff.set(EDhApiFogFalloff.LINEAR);
 		}
 		
 		
