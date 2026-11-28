@@ -100,8 +100,9 @@ public class ClientLevelModule implements Closeable, IDataSourceUpdateListenerFu
 			return;
 		}
 		
-		// recreate the RenderState if the render distance changes
-		if (clientRenderState.viewDiameterInBlocks != ClientRenderState.getViewDiameterInBlocks())
+		// recreate the RenderState only if the actual DH config render distance changed
+		// (prevents infinite destroy/recreate loops when mods like The Broken Script wrap ClientRenderState.<init>)
+		if (clientRenderState.rawConfigViewDiameterInBlocks != ClientRenderState.getViewDiameterInBlocks())
 		{
 			// close the older renderer
 			clientRenderState.close();
@@ -245,6 +246,7 @@ public class ClientLevelModule implements Closeable, IDataSourceUpdateListenerFu
 		public final RenderBufferHandler renderBufferHandler;
 		
 		public final int viewDiameterInBlocks;
+		public final int rawConfigViewDiameterInBlocks;
 		
 		
 		
@@ -256,9 +258,11 @@ public class ClientLevelModule implements Closeable, IDataSourceUpdateListenerFu
 				IDhClientLevel dhClientLevel, 
 				FullDataSourceProviderV2 fullDataSourceProvider)
 		{
+			this.rawConfigViewDiameterInBlocks = getViewDiameterInBlocks();
 			// Inlined directly inside <init> for compatibility with mods (e.g. The Broken Script)
 			// that @WrapOperation ConfigEntry.get() inside ClientRenderState.<init>
-			this.viewDiameterInBlocks = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get()
+			int effectiveRadius = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get();
+			this.viewDiameterInBlocks = Math.max(8, effectiveRadius)
 				* LodUtil.CHUNK_WIDTH
 				* 2;
 			
