@@ -1,117 +1,39 @@
-# <img src="https://gitlab.com/distant-horizons-team/distant-horizons-core/-/raw/main/_Misc%20Files/logo%20files/new/SVG/Distant-Horizons.svg" height="128px"> 
-_See farther without turning your game into a slide show._
+# Distant Horizons + Native SeedGen (Android / NeoForge 1.21.1)
 
-<br>
+A performance-focused fork of **Distant Horizons 3.3.5-dev** for **Minecraft 1.21.1 (NeoForge 21.1.x)** built to run smoothly on Android launchers (MojoLauncher / Pojav / OpenLTW over OpenGL ES 3.2, ARM64 / Mali GPUs) with low RAM budgets.
 
-# What is Distant Horizons?
+## What's Changed
 
-Distant Horizons is a mod which implements a [Level of Detail](https://en.wikipedia.org/wiki/Level_of_detail_(computer_graphics)) system to Minecraft.\
-This allows for far greater render distances without harming performance by gradually lowering the quality of distant terrain.
+- **Native Android Bionic Support**
+  - Bundles `org.xerial:sqlite-jdbc:3.53.2.1:natives-android` (`Linux-Android/aarch64/libsqlitejdbc.so`) relocated cleanly for Android.
+  - Automatically falls back to pure-Java `LZMA2` compression when native `zstd-jni` (glibc) is unavailable on Android.
+- **Built-in Native SeedGen LOD Generator**
+  - Replaces slow full-chunk distant generation with `NativeSeedGenWorldGenerator`, sampling Minecraft's exact `NoiseBasedChunkGenerator.getBaseHeight` on a 4-block noise-cell grid so island coastlines, mountains, and sea level match real chunks.
+  - Includes multi-variant 3D tree templates (`SeedTreeTemplates`) for near/mid LODs, leaves-only canopy profiles for far LODs, biome-accurate surface blocks (moss, podzol, badlands terracotta, beaches), and frozen-ocean icebergs, sea-ice floes, and ice spikes.
+- **6-Chunk Real Render Distance Cap + 32-Chunk LOD Horizon**
+  - Caps real Minecraft/Sodium client + integrated server view distance at **6 chunks** (`realRenderDistanceCap`) while extending LODs to **32 chunks** with sky-matched horizon fog (`0.55 → 0.98`).
+- **Mobile / OpenLTW Rendering Fixes**
+  - Removes Bayer checkerboard dithering from terrain shaders and disables SSAO/TAA/vanilla fade on Android.
+  - Fixes `MixinFogRenderer` far-fog constants (`16384` / `32768`) to stay within Mali FP16 `mediump` range, preventing translucent water fog-plane glitches at grazing angles.
+  - Adjusts radial `uClipDistance` for wide mobile aspect ratios (e.g., 20:9) so LODs don't bleed under real translucent water.
+- **Mod Compatibility**
+  - Preserves `ClientRenderState.<init>` config lookup bytecode for compatibility with **The Broken Script (`thebrokenscript 2.0.3+`)**.
 
-Below is a video demonstrating the system:
+## Building via GitHub Actions
 
-<a href="https://youtu.be/SxQdbtjGEsc" target="_blank">![Distant Horizons - Alpha 2.0](https://i.ytimg.com/vi/SxQdbtjGEsc/hqdefault.jpg)</a>
+Push this repository to GitHub (on `main` or `master`, or trigger **Actions → Build Distant Horizons (NeoForge 1.21.1 Android) → Run workflow**).
 
-## Translations
+The workflow (`.github/workflows/build.yml`) automatically:
+1. Sets up JDK 21 and Python 3.12 (`lief==0.16.7`, `requests==2.32.3`) for native SQLite relocation.
+2. Runs `./gradlew :neoforge:build -PmcVer=1.21.1 --no-daemon`.
+3. Uploads the compiled `DistantHorizons-neoforge-*.jar` to workflow artifacts and publishes a GitHub Release.
 
-[![Crowdin](https://badges.crowdin.net/distant-horizons/localized.svg)](https://crowdin.com/project/distant-horizons)\
-Crowdin Project: [Distant Horizons](https://crowdin.com/project/distant-horizons)\
-Guidelines: [translations.md](translations.md)
-<br>
+## Installation & Compatibility Notes
 
-## Source Code Installation
+- Drop the built `DistantHorizons-neoforge-*.jar` into your instance's `mods/` folder alongside **Sodium 0.8.x** for NeoForge 1.21.1.
+- **Do not run standalone `SeedHorizon` alongside this mod** — Native SeedGen is already built in, and running both at once causes overlapping LODs and visual artifacts.
+- On existing worlds, delete the old `DistantHorizons.sqlite` database if you want previously generated LODs to regenerate with the updated coastlines and ice structures.
 
-### Prerequisites
+## License
 
-* A Java Development Kit (JDK) for Java 25 (recommended) or newer. <br>
-  Visit https://www.oracle.com/java/technologies/downloads/ for installers.
-* Git or someway to clone git projects. <br> 
-  Visit https://git-scm.com/ for installers.
-* (Not required) Any Java IDE with plugins that support Manifold, for example IntelliJ IDEA.
-
-**If using IntelliJ:**
-1. Install the Manifold plugin
-   - https://plugins.jetbrains.com/plugin/10057-manifold-ij
-2. Open IDEA and import the build.gradle
-3. Refresh the Gradle project in IDEA if required
-
-<br>
-
-## Switching Versions
-
-To switch between different Minecraft versions, change `mcVer=1.?` in the `gradle.properties` file.
-
-If running in an IDE, to ensure the IDE noticed the version change, run any gradle command to refresh gradle.\
-In IntelliJ, you will also need to do a gradle sync if it didn't happen automatically.
-
-<br>
-
-## Compiling
-
-Prerequisites:
-- JDK 25 or newer
-
-From the command line:
-1. `git clone --recurse-submodules https://gitlab.com/distant-horizons-team/distant-horizons.git`
-2. `cd distant-horizons`
-3. `./gradlew assemble`
-5. The compiled jar file will be in the folder `\build\libs`
-
-From the File Explorer:
-1. Download and extract the project zip
-2. Download the core from https://gitlab.com/distant-horizons-team/distant-horizons-core and extract into a folder called `coreSubProjects`
-3. Open command prompt/terminal in the project folder
-4. Run the commands: `./gradlew assemble`
-6. The compiled jar file will be in the folder `\build\libs`
-
->Note: You can add the argument `-PmcVer=?` to tell gradle to build a selected MC version instead of having to modify the `gradle.properties` file.\
-> For example: `./gradlew assemble -PmcVer=1.18.2`
-
-<br>
-
-## Other commands
-
-Run the standalone jar: `./gradlew run` <br>
-Build the standalone jar: `./gradlew core:build` <br>
-Only build Fabric: `./gradlew fabric:assemble` or `./gradlew fabric:build` <br>
-Only build Forge: `./gradlew forge:assemble` or `./gradlew forge:build` <br>
-Run the Fabric client (for debugging): `./gradlew fabric:runClient` <br>
-Run the Forge client (for debugging): `./gradlew forge:runClient` <br>
-Delete all compiled code: `./gradlew clean` <br>
-Refresh local dependencies: `./gradlew --refresh-dependencies`
-
-To build all versions: `./buildAll`
-
-<br>
-
-## Open Source Libraries
-
-Forgix (To merge multiple mod versions into one jar) [_Formerly_ [_DHJarMerger_](https://github.com/Ran-helo/DHJarMerger)]\
-https://github.com/PacifistMC/Forgix
-
-LZ4 for Java (data compression)\
-https://github.com/lz4/lz4-java
-
-NightConfig for JSON & TOML (config handling)\
-https://github.com/TheElectronWill/night-config
-
-SVG Salamander for SVG support (not being used atm)\
-https://github.com/blackears/svgSalamander
-
-sqlite-jdbc\
-https://github.com/xerial/sqlite-jdbc
-
-
-## Acknowledgements
-
-Distant Horizons has been graciously provided an open source license for <a href="https://www.yourkit.com/java/profiler/">YourKit Java Profiler</a>.  
-
-> <img src="https://www.yourkit.com/images/yklogo.png">
->
-> YourKit supports open source projects with innovative and intelligent tools
-for monitoring and profiling Java and .NET applications.
-YourKit is the creator of <a href="https://www.yourkit.com/java/profiler/">YourKit Java Profiler</a>,
-<a href="https://www.yourkit.com/dotnet-profiler/">YourKit .NET Profiler</a>,
-and <a href="https://www.yourkit.com/youmonitor/">YourKit YouMonitor</a>.
-
-
+Licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**, matching upstream [Distant Horizons](https://gitlab.com/distant-horizons-team/distant-horizons).

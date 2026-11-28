@@ -136,15 +136,14 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		IDhApiBlockStateWrapper netherrackWrap = wrapBlock(Blocks.NETHERRACK.defaultBlockState());
 		IDhApiBlockStateWrapper endStoneWrap = wrapBlock(Blocks.END_STONE.defaultBlockState());
 
-		// 1. Coarse height grid + bilinear interpolation across ALL detail levels:
-		//    - detailLevel 0 (stride 1): 4-block step (17x17 = 289 samples instead of 4096)
-		//    - detailLevel 1 (stride 2): 8-block step (17x17 = 289 samples)
-		//    - detailLevel >= 2 (stride >= 4): 2-column step (33x33 = 1089 samples instead of 4096)
-		int colStepShift = 1;
+		// 1. Exact Minecraft NoiseBasedChunkGenerator.getBaseHeight on a 4-block noise-cell grid:
+		//    - detailLevel 0 (stride 1): 4-block step (17x17 = 289 exact MC height samples)
+		//    - detailLevel 1 (stride 2): 4-block step (33x33 = 1089 exact MC height samples)
+		//    - detailLevel >= 2 (stride >= 4): 4-column step (17x17 = 289 exact MC height samples)
+		int colStepShift = (detailLevel == 1) ? 1 : 2;
 		int colStep = 1 << colStepShift;
 		int gridW = (width >> colStepShift) + 1;
 		int[] heightGrid = new int[gridW * gridW];
-		boolean exactRefine = detailLevel <= 2;
 
 		for (int gz = 0; gz < gridW; gz++)
 		{
@@ -153,7 +152,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			for (int gx = 0; gx < gridW; gx++)
 			{
 				int wx = baseBlockX + gx * colStep * stride;
-				heightGrid[rowOff + gx] = sampleSurfaceYFast(wx, wz, exactRefine);
+				heightGrid[rowOff + gx] = sampleExactBaseHeight(wx, wz);
 			}
 		}
 
@@ -304,39 +303,109 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 					}
 				}
 
+				// Prominent ice spikes & glacial spires on icy/snowy land (ALL detail levels 0..4)
+				if (!isWater && cursorTop == maxY && topSolidY < maxY - 30)
+				{
+					ResourceKey<Biome> lKey = biomeHolder.unwrapKey().orElse(null);
+					String lPath = (lKey != null) ? lKey.location().getPath().toLowerCase(Locale.ROOT) : "";
+					boolean isIceSpikesBiome = (lKey != null && lKey.equals(Biomes.ICE_SPIKES))
+						|| lPath.contains("ice_spike") || lPath.contains("glacier");
+					boolean isFrozenLand = isIceSpikesBiome || (lKey != null && (
+						lKey.equals(Biomes.FROZEN_PEAKS) || lKey.equals(Biomes.SNOWY_SLOPES) || lKey.equals(Biomes.SNOWY_PLAINS)))
+						|| lPath.contains("frozen") || lPath.contains("ice");
+					if (isFrozenLand)
+					{
+						int cellSize = isIceSpikesBiome ? 18 : 32;
+						int gxCell = Math.floorDiv(wx, cellSize);
+						int gzCell = Math.floorDiv(wz, cellSize);
+						int sh = mixHash(gxCell ^ 0x3A1F, gzCell ^ 0x7C2D);
+						int mask = isIceSpikesBiome ? 1 : 3;
+						if ((sh & mask) == 0)
+						{
+							int cx = gxCell * cellSize + (cellSize >> 1) + (((sh >> 4) & 7) - 3);
+							int cz = gzCell * cellSize + (cellSize >> 1) + (((sh >> 8) & 7) - 3);
+							int dist2 = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
+							int radius = Math.max(stride, 3 + ((sh >> 12) & 3));
+							if (dist2 <= radius * radius)
+							{
+								int maxH = 12 + ((sh >> 15) & 15);
+								int spireH = Math.max(4, maxH - (int) (Math.sqrt(dist2) * (maxH / (double) (radius + 1))));
+								int spireTop = Math.min(maxY, topSolidY + spireH);
+								if (cursorTop > spireTop)
+								{
+									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, spireTop, cursorTop, airWrap, biomeWrap));
+								}
+								BlockState iceMat = (dist2 <= 2 && spireH > 14)
+									? Blocks.BLUE_ICE.defaultBlockState()
+									: Blocks.PACKED_ICE.defaultBlockState();
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, topSolidY, spireTop, wrapBlock(iceMat), biomeWrap));
+								cursorTop = topSolidY;
+							}
+						}
+					}
+				}
+
 				if (isWater)
 				{
 					// Exact seaLevel (exclusive top of water = 63, matching real Minecraft water at y = 62)
 					int waterTop = seaLevel;
 					ResourceKey<Biome> wKey = biomeHolder.unwrapKey().orElse(null);
-					boolean isFrozenOcean = wKey != null && (wKey.equals(Biomes.FROZEN_OCEAN) || wKey.equals(Biomes.DEEP_FROZEN_OCEAN));
+					String wPath = (wKey != null) ? wKey.location().getPath().toLowerCase(Locale.ROOT) : "";
+					boolean isFrozenOcean = (wKey != null && (wKey.equals(Biomes.FROZEN_OCEAN) || wKey.equals(Biomes.DEEP_FROZEN_OCEAN)))
+						|| wPath.contains("frozen") || wPath.contains("ice") || wPath.contains("glacier") || wPath.contains("arctic");
 					boolean isFrozenRiver = wKey != null && wKey.equals(Biomes.FROZEN_RIVER);
 
 					if (isFrozenOcean)
 					{
-						int iceCell = mixHash(Math.floorDiv(wx, 24), Math.floorDiv(wz, 24));
-						if ((iceCell & 3) == 0)
+						// Large, unmistakable icebergs (50% of 36x36 cells, radius 10..15, height 8..22)
+						int gxIce = Math.floorDiv(wx, 36);
+						int gzIce = Math.floorDiv(wz, 36);
+						int iceCell = mixHash(gxIce, gzIce);
+						if ((iceCell & 1) == 0)
 						{
-							// Deterministic iceberg silhouette on frozen oceans
-							int cx = Math.floorDiv(wx, 24) * 24 + 12;
-							int cz = Math.floorDiv(wz, 24) * 24 + 12;
-							int dist2 = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
-							if (dist2 < 64)
+							int cx = gxIce * 36 + 18 + (((iceCell >> 2) & 7) - 3);
+							int cz = gzIce * 36 + 18 + (((iceCell >> 5) & 7) - 3);
+							int dx = wx - cx;
+							int dz = wz - cz;
+							int dist2 = dx * dx + dz * dz;
+							int radius = 10 + ((iceCell >> 8) & 5);
+							int r2 = radius * radius;
+							if (dist2 < r2)
 							{
-								int bergH = 3 + ((64 - dist2) >> 3) + ((iceCell >> 4) & 3);
+								int peakH = 10 + ((iceCell >> 12) & 11);
+								double frac = 1.0 - (Math.sqrt(dist2) / radius);
+								int bergH = Math.max(3, (int) Math.round(peakH * frac * frac + 2.0));
 								int bergTop = Math.min(maxY, waterTop + bergH);
+								int bergBot = Math.max(topSolidY, waterTop - 4);
 								if (cursorTop > bergTop)
 								{
 									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, bergTop, cursorTop, airWrap, biomeWrap));
 								}
+								BlockState iceBody = ((iceCell & 8) != 0 && dist2 < (r2 >> 2))
+									? Blocks.BLUE_ICE.defaultBlockState()
+									: Blocks.PACKED_ICE.defaultBlockState();
 								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, bergTop - 1, bergTop, wrapBlock(Blocks.SNOW_BLOCK.defaultBlockState()), biomeWrap));
-								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 14, waterTop - 2, bergTop - 1, wrapBlock(Blocks.PACKED_ICE.defaultBlockState()), biomeWrap));
-								if (waterTop - 2 > topSolidY)
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 14, bergBot, bergTop - 1, wrapBlock(iceBody), biomeWrap));
+								if (bergBot > topSolidY)
 								{
-									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 10, topSolidY, waterTop - 2, waterWrap, biomeWrap));
+									col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 10, topSolidY, bergBot, waterWrap, biomeWrap));
 								}
 								cursorTop = topSolidY;
 							}
+						}
+						// Floating sea-ice floes on remaining frozen ocean surface
+						if (cursorTop > topSolidY && ((mixHash(wx >> 3, wz >> 3) & 3) == 0))
+						{
+							if (cursorTop > waterTop)
+							{
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop, cursorTop, airWrap, biomeWrap));
+							}
+							col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 15, waterTop - 1, waterTop, wrapBlock(Blocks.ICE.defaultBlockState()), biomeWrap));
+							if (waterTop - 1 > topSolidY)
+							{
+								col.add(DhApiTerrainDataPoint.create(detailLevel, 0, 11, topSolidY, waterTop - 1, waterWrap, biomeWrap));
+							}
+							cursorTop = topSolidY;
 						}
 					}
 
@@ -430,14 +499,8 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	 * upward/downward against 3D {@code finalDensity} so tall mountains & cliffs are preserved
 	 * without scanning all 48 vertical cells from Y=320.
 	 */
-	private int sampleSurfaceYFast(int x, int z, boolean exactRefine)
+	private int sampleExactBaseHeight(int x, int z)
 	{
-		if (isEnd)
-		{
-			int topExcl = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, serverLevel, randomState);
-			return (topExcl <= minY + 1) ? Integer.MIN_VALUE : Math.max(minY, topExcl - 1);
-		}
-
 		if (isNether)
 		{
 			int scanTop = Math.min(116, maxY - 4);
@@ -472,42 +535,13 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return scanBot;
 		}
 
-		// Overworld: top-down 8-block scan (exact MC vertical noise cell size) so small islands are never skipped
-		int probeY = Math.min(maxY - 2, 128);
-		int lo = minY;
-		int hi = probeY;
-		if (finalDensity.compute(new DensityFunction.SinglePointContext(x, probeY, z)) > 0.0)
+		// Exact Minecraft trilinearly-interpolated chunk generator height (accurate island coastlines & mountain peaks)
+		int topExcl = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, serverLevel, randomState);
+		if (isEnd && topExcl <= minY + 1)
 		{
-			// Mountain peak above y=128: climb upward in 8-block steps until air
-			lo = probeY;
-			hi = Math.min(maxY - 1, probeY + 8);
-			while (hi < maxY - 1 && finalDensity.compute(new DensityFunction.SinglePointContext(x, hi, z)) > 0.0)
-			{
-				lo = hi;
-				hi = Math.min(maxY - 1, hi + 8);
-			}
+			return Integer.MIN_VALUE;
 		}
-		else
-		{
-			// Scan downward in 8-block steps to catch every small island and coastline accurately
-			hi = probeY;
-			lo = Math.max(minY, probeY - 8);
-			while (lo > minY && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
-			{
-				hi = lo;
-				lo = Math.max(minY, lo - 8);
-			}
-		}
-
-		// Binary search inside 8-block bracket: 3 steps (exact 1-block) for near/mid LODs, 2 steps for far LODs
-		int iters = exactRefine ? 3 : 2;
-		for (int i = 0; i < iters; i++)
-		{
-			int mid = (lo + hi) >> 1;
-			if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
-			else hi = mid;
-		}
-		return lo;
+		return Math.max(minY, topExcl - 1);
 	}
 
 	private record SurfacePair(BlockState top, BlockState filler) { }

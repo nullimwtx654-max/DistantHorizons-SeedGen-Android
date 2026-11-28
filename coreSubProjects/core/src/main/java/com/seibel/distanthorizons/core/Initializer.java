@@ -232,9 +232,11 @@ public class Initializer
 			{
 				Config.Client.Advanced.Graphics.Quality.ditherDhFade.set(false);
 			}
-			Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.7f);
+			Config.Client.Advanced.Graphics.Culling.overdrawPrevention.set(0.85f);
 			Config.Client.Advanced.Graphics.Quality.transparency.set(EDhApiTransparency.DISABLED);
 			Config.Client.Advanced.Graphics.NoiseTexture.enableNoiseTexture.set(false);
+			Config.Client.Advanced.Graphics.enableSsao.set(false);
+			Config.Client.Advanced.Graphics.enableAntiAliasing.set(false);
 			Config.Client.Advanced.Graphics.Fog.enableDhFog.set(true);
 			Config.Client.Advanced.Graphics.Fog.colorMode.set(EDhApiFogColorMode.USE_SKY_COLOR);
 			Config.Client.Advanced.Graphics.Fog.farFogStart.set(0.55f);

@@ -315,8 +315,10 @@ public class GlDhTerrainShaderProgram extends GlShaderProgram implements IDhApiS
 		float dhNearClipDistance = RenderUtil.getNearClipPlaneInBlocks();
 		if (!Config.Client.Advanced.Debugging.lodOnlyMode.get())
 		{
-			// this added value prevents the near clip plane and discard circle from touching, which looks bad
-			dhNearClipDistance += 16f;
+			// Prevent wide mobile aspect ratios (e.g. 20:9) from shrinking the radial discard sphere
+			// far inside real Minecraft chunks where LODs would bleed underneath real translucent water.
+			float vanillaBlockDist = MC_RENDER.getRenderDistance() * 16f;
+			dhNearClipDistance = Math.max(dhNearClipDistance + 16f, vanillaBlockDist * 0.85f);
 		}
 		this.setUniform(this.uClipDistance, dhNearClipDistance);
 	}

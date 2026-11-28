@@ -70,11 +70,12 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 @Mixin(FogRenderer.class)
 public class MixinFogRenderer
 {
-	// Using this instead of Float.MAX_VALUE because Sodium don't like it.
+	// Keep well below FP16 mediump max (65504.0) so Mali/OpenLTW translucent water shaders
+	// never overflow fog math into +Inf/NaN at grazing viewing angles.
 	@Unique
-	private static final float A_REALLY_REALLY_BIG_VALUE = 420694206942069.F;
+	private static final float A_REALLY_REALLY_BIG_VALUE = 16384.0F;
 	@Unique
-	private static final float A_EVEN_LARGER_VALUE = 42069420694206942069.F;
+	private static final float A_EVEN_LARGER_VALUE = 32768.0F;
 	
 	
 	

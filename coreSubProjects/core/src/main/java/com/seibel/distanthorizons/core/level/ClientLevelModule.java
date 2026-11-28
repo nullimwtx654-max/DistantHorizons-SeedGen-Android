@@ -256,7 +256,11 @@ public class ClientLevelModule implements Closeable, IDataSourceUpdateListenerFu
 				IDhClientLevel dhClientLevel, 
 				FullDataSourceProviderV2 fullDataSourceProvider)
 		{
-			this.viewDiameterInBlocks = getViewDiameterInBlocks();
+			// Inlined directly inside <init> for compatibility with mods (e.g. The Broken Script)
+			// that @WrapOperation ConfigEntry.get() inside ClientRenderState.<init>
+			this.viewDiameterInBlocks = Config.Client.Advanced.Graphics.Quality.lodChunkRenderDistanceRadius.get()
+				* LodUtil.CHUNK_WIDTH
+				* 2;
 			
 			this.quadtree = new LodQuadTree(
 				dhClientLevel,
