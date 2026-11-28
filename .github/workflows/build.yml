@@ -17,7 +17,7 @@ jobs:
           java-version: 21
       - name: Build NeoForge 1.21.1 JAR
         run: |
-          chmod +x ./gradlew
+          chmod +x ./gradlew ./relocate_natives/prepare.sh
           ./gradlew :neoforge:remapJar -PmcVer=1.21.1 --no-daemon
           mkdir -p out-jars
           find neoforge/build/libs -maxdepth 2 -name "*.jar" ! -name "*-sources.jar" ! -name "*-dev.jar" -exec cp {} out-jars/ \;
