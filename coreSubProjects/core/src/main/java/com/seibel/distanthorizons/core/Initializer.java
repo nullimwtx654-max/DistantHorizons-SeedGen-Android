@@ -21,6 +21,7 @@ package com.seibel.distanthorizons.core;
 
 import com.github.luben.zstd.ZstdOutputStream;
 import com.seibel.distanthorizons.api.enums.config.EDhApiDataCompressionMode;
+import com.seibel.distanthorizons.api.enums.config.EDhApiMcRenderingFadeMode;
 import com.seibel.distanthorizons.api.interfaces.render.IDhApiCustomRenderObjectFactory;
 import com.seibel.distanthorizons.api.methods.events.abstractEvents.DhApiBeforeRenderEvent;
 import com.seibel.distanthorizons.core.api.internal.ClientApi;
@@ -213,6 +214,11 @@ public class Initializer
 			{
 				LOGGER.warn("ZStd is unavailable on this platform; switching dataCompression from [" + currentMode + "] to [LZMA2].");
 				Config.Common.LodBuilding.dataCompression.set(EDhApiDataCompressionMode.LZMA2);
+			}
+			if (Config.Client.Advanced.Graphics.Quality.vanillaFadeMode.get() != EDhApiMcRenderingFadeMode.NONE)
+			{
+				LOGGER.warn("Android/OpenLTW detected: setting vanillaFadeMode to NONE to prevent fog-plane artifacts over real water.");
+				Config.Client.Advanced.Graphics.Quality.vanillaFadeMode.set(EDhApiMcRenderingFadeMode.NONE);
 			}
 		}
 		

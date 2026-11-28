@@ -331,7 +331,7 @@ public class Config
 						.build();
 					
 					public static ConfigEntry<EDhApiMcRenderingFadeMode> vanillaFadeMode = new ConfigEntry.Builder<EDhApiMcRenderingFadeMode>()
-						.set(EDhApiMcRenderingFadeMode.DOUBLE_PASS)
+						.set(EDhApiMcRenderingFadeMode.NONE)
 						.comment(""
 							+ "How should vanilla Minecraft fade into Distant Horizons LODs? \n"
 							+ "\n"
@@ -342,7 +342,7 @@ public class Config
 						.build();
 					
 					public static ConfigEntry<Integer> lodBiomeBlending = new ConfigEntry.Builder<Integer>()
-						.setMinDefaultMax(0, 3, 3) // going higher than 3 causes banding issues for blending across LOD borders and an exponential increase in load times
+						.setMinDefaultMax(0, 1, 3) // going higher than 3 causes banding issues for blending across LOD borders and an exponential increase in load times
 						.comment(""
 							+ "This is the same as vanilla Biome Blending settings for Lod area. \n"
 							+ "    Note: anything above '0' will slow down LOD loading time. \n"
