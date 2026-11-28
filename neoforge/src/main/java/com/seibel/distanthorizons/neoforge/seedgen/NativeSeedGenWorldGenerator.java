@@ -45,7 +45,7 @@ import java.util.function.Consumer;
 
 /**
  * High-speed native SeedGen world generator built directly into Distant Horizons (NeoForge 1.21.1).
- * Uses {@code preliminarySurfaceLevel()} + bounded 3D {@code finalDensity} refinement on a coarse grid
+ * Uses sea-level-anchored 3D {@code finalDensity} bracketing + binary search on a coarse grid
  * with bilinear interpolation and 4x4 quart biome caching (~40x faster than full getBaseHeight while
  * preserving full mountain peaks), exact sea-level water height, and biome-accurate normal + far-LOD trees.
  */
@@ -59,7 +59,6 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 	private final RandomState randomState;
 	private final NoiseGeneratorSettings settings;
 	private final BiomeSource biomeSource;
-	private final DensityFunction preliminarySurface;
 	private final DensityFunction finalDensity;
 	private final boolean isNether;
 	private final boolean isEnd;
@@ -79,7 +78,6 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 		this.randomState = chunkSource.randomState();
 		this.settings = generator.generatorSettings().value();
 		this.biomeSource = generator.getBiomeSource();
-		this.preliminarySurface = this.randomState.router().preliminarySurfaceLevel();
 		this.finalDensity = this.randomState.router().finalDensity();
 		this.isNether = serverLevel.dimension().equals(Level.NETHER);
 		this.isEnd = serverLevel.dimension().equals(Level.END);
@@ -385,7 +383,7 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 
 	/**
 	 * Fast, mountain-accurate surface height sampler:
-	 * Starts from Minecraft's 2D {@code preliminarySurfaceLevel()} (1 noise call) and refines
+	 * Starts at {@code seaLevel} and brackets upward/downward against 3D {@code finalDensity}
 	 * upward/downward against 3D {@code finalDensity} so tall mountains & cliffs are preserved
 	 * without scanning all 48 vertical cells from Y=320.
 	 */
@@ -431,58 +429,38 @@ public final class NativeSeedGenWorldGenerator implements IDhApiWorldGenerator
 			return scanBot;
 		}
 
-		// Overworld: start at Minecraft's exact 2D preliminarySurfaceLevel()
-		int estY = (int) Math.floor(preliminarySurface.compute(new DensityFunction.SinglePointContext(x, 0, z)));
-		estY = Math.max(minY + 1, Math.min(maxY - 2, estY));
-
-		if (!exactRefine)
-		{
-			// Far LOD fast-path: single upward peak check (+12) so tall mountains never get leveled
-			if (estY > seaLevel && estY + 12 < maxY - 2)
-			{
-				if (finalDensity.compute(new DensityFunction.SinglePointContext(x, estY + 12, z)) > 0.0)
-				{
-					int y = estY + 12;
-					while (y + 12 < maxY - 2 && finalDensity.compute(new DensityFunction.SinglePointContext(x, y + 12, z)) > 0.0)
-					{
-						y += 12;
-					}
-					return y + 6;
-				}
-			}
-			return estY;
-		}
-
-		// Near/mid LOD exact refinement around estY (4-7 evals vs 48 in getBaseHeight)
-		double dEst = finalDensity.compute(new DensityFunction.SinglePointContext(x, estY, z));
+		// Overworld: seaLevel-anchored bracket + binary search on finalDensity (5-9 evals vs 48 in getBaseHeight)
+		int startY = Math.max(minY + 1, Math.min(maxY - 2, seaLevel));
+		double dSea = finalDensity.compute(new DensityFunction.SinglePointContext(x, startY, z));
 		int lo, hi;
-		if (dEst > 0.0)
+		if (dSea > 0.0)
 		{
-			// Inside mountain/peak: climb upward in 8-block steps until air
-			lo = estY;
-			hi = Math.min(maxY - 1, estY + 8);
+			// Land / hills / mountains: climb upward in 16-block jumps until air (preserves full peaks up to maxY)
+			lo = startY;
+			hi = Math.min(maxY - 1, startY + 16);
 			while (hi < maxY - 1 && finalDensity.compute(new DensityFunction.SinglePointContext(x, hi, z)) > 0.0)
 			{
 				lo = hi;
-				hi = Math.min(maxY - 1, hi + 8);
+				hi = Math.min(maxY - 1, hi + 16);
 			}
 		}
 		else
 		{
-			// In air above surface: step downward in 8-block steps until solid
-			hi = estY;
-			lo = Math.max(minY, estY - 8);
+			// Ocean / river / low valley: step downward in 12-block jumps until solid
+			hi = startY;
+			lo = Math.max(minY, startY - 12);
 			int steps = 0;
-			while (lo > minY && steps < 10 && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
+			while (lo > minY && steps < 8 && finalDensity.compute(new DensityFunction.SinglePointContext(x, lo, z)) <= 0.0)
 			{
 				hi = lo;
-				lo = Math.max(minY, lo - 8);
+				lo = Math.max(minY, lo - 12);
 				steps++;
 			}
 		}
 
-		// 3-step binary search -> exact to 1 block
-		for (int i = 0; i < 3; i++)
+		// Binary search inside [lo, hi]: 4 steps (exact 1-block) for near/mid LODs, 2 steps for far LODs
+		int iters = exactRefine ? 4 : 2;
+		for (int i = 0; i < iters; i++)
 		{
 			int mid = (lo + hi) >> 1;
 			if (finalDensity.compute(new DensityFunction.SinglePointContext(x, mid, z)) > 0.0) lo = mid;
